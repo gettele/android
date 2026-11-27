@@ -5,19 +5,198 @@ Subject: [PATCH] feat: delete and drag-select gifts
 
 Bulk delete of the picked gifts (basic, not refunded, owned here) with a permanent-delete confirmation and Stars lock, counters and local list removal like the single-gift menu. While picking, a long press starts a range drag: the anchor decides select or unselect, gifts outside the range return to their pre-drag state. Port of desktop 0340.
 ---
- .../ui/Gifts/ProfileGiftsContainer.java       |  13 +-
+ .../ui/Components/SharedMediaLayout.java      |  85 ++++++++++++-
+ .../java/org/telegram/ui/Gifts/GiftSheet.java |  14 +-
+ .../ui/Gifts/ProfileGiftsContainer.java       |  29 +++--
  .../src/main/java/tele/helpers/GiftBulk.kt    |  61 ++++++++-
  .../main/java/tele/helpers/GiftDragSelect.kt  | 120 ++++++++++++++++++
  .../main/java/tele/helpers/GiftSelection.kt   |  11 ++
- .../main/java/tele/ui/TeleGiftSelectionBar.kt |   5 +-
+ .../main/java/tele/ui/TeleGiftSelectionBar.kt |  60 ++++++++-
  .../src/main/res/values-ru/strings_tele.xml   |   6 +
  .../src/main/res/values-uk/strings_tele.xml   |   6 +
  .../src/main/res/values/strings_tele.xml      |   6 +
- 8 files changed, 225 insertions(+), 3 deletions(-)
+ 10 files changed, 382 insertions(+), 16 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/GiftDragSelect.kt
 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+index 3a24c09d7..aacdfebb8 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+@@ -754,6 +754,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     private ActionBarMenuItem gotoItem;
+     private ActionBarMenuItem pinItem;
+     private ActionBarMenuItem unpinItem;
++    private ActionBarMenuItem tele_giftHideItem;
++    private ActionBarMenuItem tele_giftPinItem;
++    private ActionBarMenuItem tele_giftMoreItem;
+     private int searchItemState;
+     private Drawable pinnedHeaderShadowDrawable;
+     private boolean ignoreSearchCollapse;
+@@ -1607,6 +1610,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     private final static int gotochat = 102;
+     private final static int pin = 103;
+     private final static int unpin = 104;
++    private final static int tele_gift_hide = 110;
++    private final static int tele_gift_pin = 111;
++    private final static int tele_gift_more = 112;
+ 
+     private BaseFragment profileActivity;
+ 
+@@ -2034,6 +2040,12 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             updateForwardItem();
+         }
+         deleteItem = createActionModeItem(context, delete, R.drawable.msg_delete, getString("Delete", R.string.Delete));
++        tele_giftHideItem = createActionModeItem(context, tele_gift_hide, R.drawable.menu_hide_gift, getString(R.string.Gift2HideGift));
++        tele_giftHideItem.setVisibility(View.GONE);
++        tele_giftPinItem = createActionModeItem(context, tele_gift_pin, R.drawable.msg_pin, getString(R.string.Gift2Pin));
++        tele_giftPinItem.setVisibility(View.GONE);
++        tele_giftMoreItem = createActionModeItem(context, tele_gift_more, R.drawable.ic_ab_other, getString(R.string.AccDescrMoreOptions));
++        tele_giftMoreItem.setVisibility(View.GONE);
+ 
+         photoVideoAdapter = new SharedPhotoVideoAdapter(context) {
+             @Override
+@@ -2352,6 +2364,10 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+                     updateOptionsSearch(true);
+                     onReorderingChanged();
+                 }
++                @Override
++                protected void updatedSelection() {
++                    tele_updateGiftSelectionActionMode();
++                }
+             };
+             updateGiftsPaddingTop();
+ 
+@@ -5014,6 +5030,23 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     }
+ 
+     public void onActionBarItemClick(View v, int id) {
++        if (id == tele_gift_hide || id == tele_gift_pin || id == tele_gift_more) {
++            if (giftsContainer == null) {
++                return;
++            }
++            final tele.helpers.GiftSelection selection = giftsContainer.getSelection();
++            if (!selection.isActive()) {
++                return;
++            }
++            if (id == tele_gift_more) {
++                tele.ui.TeleGiftSelectionBar.showMenu(profileActivity, v, selection, resourcesProvider);
++            } else if (id == tele_gift_hide) {
++                tele.helpers.GiftBulk.INSTANCE.perform(selection, tele.ui.TeleGiftSelectionBar.preferredVisibilityAction(selection), profileActivity, v, resourcesProvider);
++            } else {
++                tele.helpers.GiftBulk.INSTANCE.perform(selection, tele.ui.TeleGiftSelectionBar.preferredPinAction(selection), profileActivity, v, resourcesProvider);
++            }
++            return;
++        }
+         if (id == delete) {
+             if (isAnyStoryPageType(getSelectedTab()) || getSelectedTab() == TAB_BOT_PREVIEWS) {
+                 if (selectedFiles[0] != null) {
+@@ -5807,6 +5840,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+                 botPreviewsContainer.unselectAll();
+                 botPreviewsContainer.updateSelection(true);
+             }
++            if (giftsContainer != null && giftsContainer.getSelection().isActive()) {
++                giftsContainer.exitSelection();
++            }
+             showActionMode(false);
+             updateRowsSelection(uncheckAnimated);
+             if (savedDialogsAdapter != null) {
+@@ -5844,6 +5880,53 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+ 
+     private AnimatorSet actionModeAnimation;
+ 
++    private void tele_updateGiftSelectionActionMode() {
++        if (giftsContainer == null) {
++            return;
++        }
++        final tele.helpers.GiftSelection selection = giftsContainer.getSelection();
++        final boolean active = selection.isActive();
++        if (active) {
++            if (gotoItem != null) gotoItem.setVisibility(View.GONE);
++            if (forwardItem != null) forwardItem.setVisibility(View.GONE);
++            if (pinItem != null) pinItem.setVisibility(View.GONE);
++            if (unpinItem != null) unpinItem.setVisibility(View.GONE);
++            if (deleteItem != null) deleteItem.setVisibility(View.GONE);
++            final boolean busy = selection.isBusy();
++            final tele.helpers.GiftBulk.Action visAction = tele.ui.TeleGiftSelectionBar.preferredVisibilityAction(selection);
++            final tele.helpers.GiftBulk.Action pinAction = tele.ui.TeleGiftSelectionBar.preferredPinAction(selection);
++            if (tele_giftHideItem != null) {
++                tele_giftHideItem.setVisibility(View.VISIBLE);
++                tele_giftHideItem.setIcon(tele.ui.TeleGiftSelectionBar.iconOf(visAction));
++                tele_giftHideItem.setAlpha(!busy && tele.helpers.GiftBulk.INSTANCE.reason(selection, visAction) == null ? 1f : .45f);
++            }
++            if (tele_giftPinItem != null) {
++                tele_giftPinItem.setVisibility(View.VISIBLE);
++                tele_giftPinItem.setIcon(tele.ui.TeleGiftSelectionBar.iconOf(pinAction));
++                tele_giftPinItem.setAlpha(!busy && tele.helpers.GiftBulk.INSTANCE.reason(selection, pinAction) == null ? 1f : .45f);
++            }
++            if (tele_giftMoreItem != null) {
++                tele_giftMoreItem.setVisibility(View.VISIBLE);
++                tele_giftMoreItem.setAlpha(busy ? .45f : 1f);
++            }
++            final CharSequence status = selection.getStatus();
++            if (simpleActionBar != null && status != null) {
++                simpleActionBar.setActionModeTitle(status, true);
++            } else {
++                setSelectedMessagesCount(selection.getCount(), isActionModeShowed);
++            }
++            showActionMode(true);
++        } else {
++            if (tele_giftHideItem != null) tele_giftHideItem.setVisibility(View.GONE);
++            if (tele_giftPinItem != null) tele_giftPinItem.setVisibility(View.GONE);
++            if (tele_giftMoreItem != null) tele_giftMoreItem.setVisibility(View.GONE);
++            if (deleteItem != null) deleteItem.setVisibility(View.VISIBLE);
++            if (selectedFiles[0].size() == 0 && selectedFiles[1].size() == 0) {
++                showActionMode(false);
++            }
++        }
++    }
++
+     public boolean isActionModeShown() {
+         return isActionModeShowed;
+     }
+@@ -13265,7 +13348,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             }
+             lastActionModeIconColor = iconColor;
+             lastActionModeSelectorColor = selectorColor;
+-            final ActionBarMenuItem[] items = new ActionBarMenuItem[] { gotoItem, forwardItem, pinItem, unpinItem, deleteItem };
++            final ActionBarMenuItem[] items = new ActionBarMenuItem[] { gotoItem, forwardItem, pinItem, unpinItem, deleteItem, tele_giftHideItem, tele_giftPinItem, tele_giftMoreItem };
+             for (ActionBarMenuItem item : items) {
+                 if (item == null) continue;
+                 item.setIconColor(iconColor);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftSheet.java b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftSheet.java
+index c6cfe4b9f..dbc45f928 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftSheet.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/GiftSheet.java
+@@ -1986,17 +1986,23 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
+         public void setChecked(boolean checked, boolean animated) {
+             if (checkBox == null) {
+                 checkBox = new CheckBox2(getContext(), 21);
+-                checkBox.setColor(-1, Theme.key_windowBackgroundWhite, Theme.key_checkboxCheck);
+-                checkBox.setDrawUnchecked(false);
++                checkBox.setColor(Theme.key_featuredStickers_addButton, Theme.key_windowBackgroundWhite, Theme.key_checkboxCheck);
++                checkBox.setDrawUnchecked(true);
++                checkBox.setDrawBackgroundAsArc(10);
+                 card.addView(checkBox, LayoutHelper.createFrame(24, 24, Gravity.TOP | Gravity.LEFT, 4, 4, 4, 4));
+             }
++            checkBox.setVisibility(View.VISIBLE);
+             avatarView.setVisibility(View.GONE);
++            pinnedView.setVisibility(View.GONE);
+             checkBox.setChecked(checked, animated);
+         }
+ 
+         public void clearChecked() {
+-            if (checkBox != null && checkBox.isChecked()) {
+-                checkBox.setChecked(false, false);
++            if (checkBox != null) {
++                if (checkBox.isChecked()) {
++                    checkBox.setChecked(false, false);
++                }
++                checkBox.setVisibility(View.GONE);
+             }
+         }
+ 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java
-index bd36eba0c..7ab2e92c6 100644
+index bd36eba0c..74be5f7c6 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Gifts/ProfileGiftsContainer.java
 @@ -248,6 +248,8 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
@@ -41,6 +220,15 @@ index bd36eba0c..7ab2e92c6 100644
              updatePadding();
              listView.addOnScrollListener(new RecyclerView.OnScrollListener() {
                  @Override
+@@ -679,7 +686,7 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
+ 
+         // the select mode came or went: the bottom bar needs room and the cells their checks
+         void applySelectionMode() {
+-            listView.setPadding(dp(9), parent.externalPaddingTop, dp(9), parent.listBottomPadding());
++            updatePadding();
+             update(false);
+         }
+ 
 @@ -836,7 +843,11 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
  
          public boolean onItemLongPress(UItem item, View view, int position, float x, float y) {
@@ -54,6 +242,41 @@ index bd36eba0c..7ab2e92c6 100644
              if (view instanceof GiftSheet.GiftCell && item.object instanceof TL_stars.SavedStarGift) {
                  final GiftSheet.GiftCell cell = (GiftSheet.GiftCell) view;
                  final TL_stars.SavedStarGift savedStarGift = (TL_stars.SavedStarGift) item.object;
+@@ -1144,7 +1155,7 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
+     }
+ 
+     int listBottomPadding() {
+-        return dp(30 + 56) + (selection.isActive() ? dp(56) : 0);
++        return dp(30 + 56);
+     }
+ 
+     public GiftSelection getSelection() {
+@@ -1216,12 +1227,7 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
+         final View[] pages = viewPager.getViewPages();
+         if (active != selectionShown) {
+             selectionShown = active;
+-            if (active) {
+-                selectionBar = new TeleGiftSelectionBar(getContext(), resourcesProvider, selection, fragment);
+-                final FrameLayout.LayoutParams lp = LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.FILL_HORIZONTAL | Gravity.BOTTOM);
+-                lp.bottomMargin += AndroidUtilities.navigationBarHeight;
+-                addView(selectionBar, indexOfChild(bulletinContainer), lp);
+-            } else if (selectionBar != null) {
++            if (selectionBar != null) {
+                 removeView(selectionBar);
+                 selectionBar = null;
+             }
+@@ -1236,6 +1242,11 @@ public class ProfileGiftsContainer extends FrameLayout implements NotificationCe
+                 if (view instanceof Page) ((Page) view).refreshChecks();
+             }
+         }
++        updatedSelection();
++    }
++
++    protected void updatedSelection() {
++
+     }
+ 
+     public boolean canScroll(boolean forward) {
 diff --git a/TMessagesProj/src/main/java/tele/helpers/GiftBulk.kt b/TMessagesProj/src/main/java/tele/helpers/GiftBulk.kt
 index 6ed731ee4..bb96e5648 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/GiftBulk.kt
@@ -295,10 +518,18 @@ index ef725e39d..31faa7517 100644
          if (selected.remove(key(gift)) != null) fire()
      }
 diff --git a/TMessagesProj/src/main/java/tele/ui/TeleGiftSelectionBar.kt b/TMessagesProj/src/main/java/tele/ui/TeleGiftSelectionBar.kt
-index dd527d6a3..f32ed14ef 100644
+index dd527d6a3..d9e880911 100644
 --- a/TMessagesProj/src/main/java/tele/ui/TeleGiftSelectionBar.kt
 +++ b/TMessagesProj/src/main/java/tele/ui/TeleGiftSelectionBar.kt
-@@ -95,6 +95,7 @@ class TeleGiftSelectionBar(
+@@ -18,6 +18,7 @@ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.R
+ import org.telegram.ui.ActionBar.BaseFragment
+ import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.ItemOptions
+ import org.telegram.ui.Components.LayoutHelper
+ import tele.helpers.GiftBulk
+ import tele.helpers.GiftBulk.Action
+@@ -95,6 +96,7 @@ class TeleGiftSelectionBar(
          Action.UNLIST -> ID_UNLIST
          Action.CONVERT -> ID_CONVERT
          Action.COLLECTION -> ID_COLLECTION
@@ -306,7 +537,7 @@ index dd527d6a3..f32ed14ef 100644
      }
  
      private fun labelOf(action: Action): Int = when (action) {
-@@ -107,10 +108,11 @@ class TeleGiftSelectionBar(
+@@ -107,10 +109,11 @@ class TeleGiftSelectionBar(
          Action.UNLIST -> R.string.Gift2ActionUnlist
          Action.CONVERT -> R.string.TeleGiftsConvert
          Action.COLLECTION -> R.string.Gift2AddToCollection
@@ -319,7 +550,65 @@ index dd527d6a3..f32ed14ef 100644
          val view = TextView(context)
          view.id = id
          view.gravity = Gravity.CENTER
-@@ -160,6 +162,7 @@ class TeleGiftSelectionBar(
+@@ -156,10 +159,65 @@ class TeleGiftSelectionBar(
+         const val ID_TRANSFER = 9668
+         const val ID_PIN = 9669
+         const val ID_UNPIN = 9670
++
++        @JvmStatic
++        fun preferredVisibilityAction(selection: GiftSelection): Action =
++            if (GiftBulk.reason(selection, Action.SHOW) == null && GiftBulk.reason(selection, Action.HIDE) != null) Action.SHOW else Action.HIDE
++
++        @JvmStatic
++        fun preferredPinAction(selection: GiftSelection): Action =
++            if (GiftBulk.reason(selection, Action.UNPIN) == null && GiftBulk.reason(selection, Action.PIN) != null) Action.UNPIN else Action.PIN
++
++        @JvmStatic
++        fun iconOf(action: Action): Int = when (action) {
++            Action.SHOW -> R.drawable.msg_message
++            Action.HIDE -> R.drawable.menu_hide_gift
++            Action.TRANSFER -> R.drawable.menu_transfer
++            Action.PIN -> R.drawable.msg_pin
++            Action.UNPIN -> R.drawable.msg_unpin
++            Action.SELL -> R.drawable.menu_cashtag
++            Action.UNLIST -> R.drawable.msg_cancel
++            Action.CONVERT -> R.drawable.menu_stars_gift
++            Action.COLLECTION -> R.drawable.msg_addfolder
++            Action.DELETE -> R.drawable.msg_delete
++        }
++
++        private fun textOf(action: Action): Int = when (action) {
++            Action.SHOW -> R.string.Gift2ShowGift
++            Action.HIDE -> R.string.Gift2HideGift
++            Action.TRANSFER -> R.string.Gift2TransferOption
++            Action.PIN -> R.string.Gift2Pin
++            Action.UNPIN -> R.string.Gift2Unpin
++            Action.SELL -> R.string.TeleGiftsSell
++            Action.UNLIST -> R.string.Gift2ActionUnlist
++            Action.CONVERT -> R.string.TeleGiftsConvert
++            Action.COLLECTION -> R.string.Gift2AddToCollection
++            Action.DELETE -> R.string.Gift2DeleteOption
++        }
++
++        @JvmStatic
++        fun showMenu(fragment: BaseFragment?, anchor: android.view.View, selection: GiftSelection, resourcesProvider: Theme.ResourcesProvider?) {
++            if (fragment == null) return
++            val options = ItemOptions.makeOptions(fragment, anchor)
++            val busy = selection.isBusy
++            for (action in Action.values()) {
++                val red = action == Action.DELETE
++                val available = !busy && GiftBulk.reason(selection, action) == null
++                val index = options.getItemsCount()
++                options.add(iconOf(action), LocaleController.getString(textOf(action)), red) {
++                    GiftBulk.perform(selection, action, fragment, anchor, resourcesProvider)
++                }
++                if (!available) {
++                    options.getItemAt(index)?.alpha = .45f
++                }
++            }
++            options.setDimAlpha(0).show()
++        }
+         const val ID_SELL = 9677
          const val ID_UNLIST = 9678
          const val ID_CONVERT = 9679
          const val ID_COLLECTION = 9680
