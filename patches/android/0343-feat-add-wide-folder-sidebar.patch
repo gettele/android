@@ -6,19 +6,19 @@ Subject: [PATCH] feat: add wide folder sidebar
 ---
  .../telegram/messenger/AndroidUtilities.java  |   4 +-
  .../org/telegram/messenger/MessageObject.java |   4 +-
- .../java/org/telegram/ui/DialogsActivity.java | 152 ++++++++++++--
- .../java/org/telegram/ui/LaunchActivity.java  |  29 ++-
+ .../java/org/telegram/ui/DialogsActivity.java | 152 +++++++-
+ .../java/org/telegram/ui/LaunchActivity.java  |  29 +-
  .../org/telegram/ui/MainTabsActivity.java     |   3 +
  .../src/main/java/tele/TeleConfig.kt          |   2 +
  TMessagesProj/src/main/java/tele/TeleHooks.kt |   2 +-
- .../src/main/java/tele/helpers/FolderIcons.kt |   3 +
- .../main/java/tele/helpers/TabletChatWidth.kt |  16 ++
+ .../src/main/java/tele/helpers/FolderIcons.kt |   7 +-
+ .../main/java/tele/helpers/TabletChatWidth.kt |  16 +
  .../src/main/java/tele/helpers/TeleTextRu.kt  |   2 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |   2 +
- .../main/java/tele/ui/TeleFolderSidebar.kt    | 198 ++++++++++++++++++
+ .../main/java/tele/ui/TeleFolderSidebar.kt    | 354 ++++++++++++++++++
  .../tele/ui/settings/TeleSettingsActivity.kt  |   2 +
- .../messenger/TabletChatWidthTest.java        |  52 +++++
- 14 files changed, 452 insertions(+), 19 deletions(-)
+ .../messenger/TabletChatWidthTest.java        |  52 +++
+ 14 files changed, 610 insertions(+), 21 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/TabletChatWidth.kt
  create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleFolderSidebar.kt
  create mode 100644 TMessagesProj_AppTests/src/androidTest/java/org/telegram/messenger/TabletChatWidthTest.java
@@ -490,9 +490,27 @@ index 246514261..1240cc26c 100644
          }
          if (item === TeleConfig.HIDE_COUNTERS || item === TeleConfig.HIDE_FOLDER_COUNTERS || item === TeleConfig.HIDE_APP_COUNTER || item === TeleConfig.COUNTER_SKIP_ARCHIVE) {
 diff --git a/TMessagesProj/src/main/java/tele/helpers/FolderIcons.kt b/TMessagesProj/src/main/java/tele/helpers/FolderIcons.kt
-index dc51ad0dd..c360f13f8 100644
+index dc51ad0dd..392b31adc 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/FolderIcons.kt
 +++ b/TMessagesProj/src/main/java/tele/helpers/FolderIcons.kt
+@@ -43,7 +43,7 @@ object FolderIcons {
+                     }
+                 }
+             }
+-            if (enabled()) notifyTabs()
++            if (enabled() || TeleConfig.FOLDER_SIDEBAR.value) notifyTabs()
+         }
+     }
+ 
+@@ -67,7 +67,7 @@ object FolderIcons {
+         val json = JSONObject()
+         for ((id, emoticon) in next) json.put(id.toString(), emoticon)
+         TeleDatabaseHelper.put(key(account), if (next.isEmpty()) null else json.toString())
+-        if (enabled()) notifyTabs()
++        if (enabled() || TeleConfig.FOLDER_SIDEBAR.value) notifyTabs()
+     }
+ 
+     private fun notifyTabs() {
 @@ -97,6 +97,9 @@ object FolderIcons {
          }
      }
@@ -553,10 +571,10 @@ index 2db8b196b..be855c2d8 100644
          "Force the wallet" to "Примусово вмикати гаманець",
 diff --git a/TMessagesProj/src/main/java/tele/ui/TeleFolderSidebar.kt b/TMessagesProj/src/main/java/tele/ui/TeleFolderSidebar.kt
 new file mode 100644
-index 000000000..00d12190e
+index 000000000..28317c1fd
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/tele/ui/TeleFolderSidebar.kt
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,354 @@
 +package tele.ui
 +
 +import android.content.Context
@@ -569,6 +587,7 @@ index 000000000..00d12190e
 +import android.view.ViewGroup
 +import android.widget.FrameLayout
 +import android.widget.ImageView
++import android.widget.LinearLayout
 +import android.widget.TextView
 +import androidx.recyclerview.widget.LinearLayoutManager
 +import androidx.recyclerview.widget.RecyclerView
@@ -577,8 +596,11 @@ index 000000000..00d12190e
 +import org.telegram.messenger.LocaleController
 +import org.telegram.messenger.MessagesController
 +import org.telegram.messenger.MessagesStorage
++import org.telegram.messenger.NotificationCenter
 +import org.telegram.messenger.R
++import org.telegram.tgnet.TLRPC
 +import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.AnimatedEmojiDrawable
 +import org.telegram.ui.Components.LayoutHelper
 +import tele.TeleConfig
 +import tele.helpers.FolderIcons
@@ -588,7 +610,7 @@ index 000000000..00d12190e
 +class TeleFolderSidebar(
 +    context: Context,
 +    private val resourcesProvider: Theme.ResourcesProvider?
-+) : FrameLayout(context) {
++) : FrameLayout(context), NotificationCenter.NotificationCenterDelegate {
 +
 +    fun interface OnFolderClickListener {
 +        fun onFolderClick(index: Int)
@@ -616,6 +638,37 @@ index 000000000..00d12190e
 +        list.clipToPadding = false
 +        list.setPadding(0, AndroidUtilities.dp(4f), 0, AndroidUtilities.dp(4f))
 +        addView(list, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++    }
++
++    override fun onAttachedToWindow() {
++        super.onAttachedToWindow()
++        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.emojiLoaded)
++        for (i in 0 until list.childCount) {
++            val holder = list.getChildViewHolder(list.getChildAt(i)) as? FolderHolder ?: continue
++            holder.attachCustomIcon()
++            holder.icon.invalidate()
++            holder.label.invalidate()
++        }
++    }
++
++    override fun onDetachedFromWindow() {
++        super.onDetachedFromWindow()
++        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded)
++        for (i in 0 until list.childCount) {
++            val holder = list.getChildViewHolder(list.getChildAt(i)) as? FolderHolder ?: continue
++            holder.detachCustomIcon()
++        }
++    }
++
++    override fun didReceivedNotification(id: Int, account: Int, vararg args: Any?) {
++        if (id == NotificationCenter.emojiLoaded) {
++            for (i in 0 until list.childCount) {
++                val holder = list.getChildViewHolder(list.getChildAt(i)) as? FolderHolder ?: continue
++                holder.icon.invalidate()
++                holder.label.invalidate()
++            }
++            list.invalidate()
++        }
 +    }
 +
 +    override fun onDraw(canvas: android.graphics.Canvas) {
@@ -670,22 +723,69 @@ index 000000000..00d12190e
 +
 +    private fun color(key: Int) = Theme.getColor(key, resourcesProvider)
 +
++    private fun firstCustomEmoji(filter: MessagesController.DialogFilter): TLRPC.TL_messageEntityCustomEmoji? {
++        val entities = filter.entities ?: return null
++        for (entity in entities) {
++            if (entity is TLRPC.TL_messageEntityCustomEmoji) return entity
++        }
++        return null
++    }
++
++    private fun labelFor(filter: MessagesController.DialogFilter, customEmoji: TLRPC.TL_messageEntityCustomEmoji?): String {
++        if (filter.isDefault) return LocaleController.getString(R.string.FilterAllChats)
++        val raw = filter.name ?: return ""
++        if (customEmoji != null) {
++            val start = customEmoji.offset.coerceIn(0, raw.length)
++            val end = (customEmoji.offset + customEmoji.length).coerceIn(start, raw.length)
++            return (raw.substring(0, start) + raw.substring(end)).trim()
++        }
++        val trimmed = raw.trim()
++        if (trimmed.isEmpty() || Emoji.isValidEmoji(trimmed)) return ""
++        return trimmed
++    }
++
 +    private inner class FolderAdapter : RecyclerView.Adapter<FolderHolder>() {
 +        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): FolderHolder {
 +            val row = FrameLayout(context)
 +            row.layoutParams = RecyclerView.LayoutParams(
 +                ViewGroup.LayoutParams.MATCH_PARENT,
-+                AndroidUtilities.dp(58f)
++                AndroidUtilities.dp(62f)
 +            ).apply {
 +                leftMargin = AndroidUtilities.dp(6f)
 +                rightMargin = AndroidUtilities.dp(6f)
 +                topMargin = AndroidUtilities.dp(2f)
 +                bottomMargin = AndroidUtilities.dp(2f)
 +            }
++
++            val content = LinearLayout(context)
++            content.orientation = LinearLayout.VERTICAL
++            content.gravity = Gravity.CENTER
++            content.setPadding(AndroidUtilities.dp(2f), AndroidUtilities.dp(4f), AndroidUtilities.dp(2f), AndroidUtilities.dp(4f))
++            row.addView(content, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++
++            val iconBox = FrameLayout(context)
 +            val icon = TextView(context)
 +            icon.gravity = Gravity.CENTER
-+            icon.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 23f)
-+            row.addView(icon, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++            icon.includeFontPadding = false
++            icon.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 22f)
++            iconBox.addView(icon, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++
++            val customIcon = ImageView(context)
++            customIcon.scaleType = ImageView.ScaleType.FIT_CENTER
++            customIcon.visibility = View.GONE
++            iconBox.addView(customIcon, LayoutHelper.createFrame(26, 26, Gravity.CENTER))
++
++            content.addView(iconBox, LayoutHelper.createLinear(28, 28, Gravity.CENTER_HORIZONTAL))
++
++            val label = TextView(context)
++            label.gravity = Gravity.CENTER_HORIZONTAL
++            label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10.5f)
++            label.maxLines = 1
++            label.isSingleLine = true
++            label.ellipsize = TextUtils.TruncateAt.END
++            label.includeFontPadding = false
++            content.addView(label, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 2, 0, 0))
++
 +            val badge = TextView(context)
 +            badge.gravity = Gravity.CENTER
 +            badge.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 10f)
@@ -694,12 +794,14 @@ index 000000000..00d12190e
 +            badge.minWidth = AndroidUtilities.dp(18f)
 +            badge.setPadding(AndroidUtilities.dp(4f), 0, AndroidUtilities.dp(4f), 0)
 +            badge.background = Theme.createRoundRectDrawable(AndroidUtilities.dp(9f), color(Theme.key_featuredStickers_unread))
-+            row.addView(badge, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 18f, Gravity.TOP or Gravity.RIGHT, 0f, 3f, 1f, 0f))
++            row.addView(badge, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 18f, Gravity.TOP or Gravity.RIGHT, 0f, 2f, 1f, 0f))
++
 +            val lock = ImageView(context)
 +            lock.setImageResource(R.drawable.other_lockedfolders)
 +            lock.colorFilter = PorterDuffColorFilter(color(Theme.key_windowBackgroundWhiteGrayText), PorterDuff.Mode.SRC_IN)
-+            row.addView(lock, LayoutHelper.createFrame(12, 12f, Gravity.BOTTOM or Gravity.RIGHT, 0f, 0f, 5f, 5f))
-+            return FolderHolder(row, icon, badge, lock)
++            row.addView(lock, LayoutHelper.createFrame(12, 12f, Gravity.BOTTOM or Gravity.RIGHT, 0f, 0f, 4f, 4f))
++
++            return FolderHolder(row, icon, customIcon, label, badge, lock)
 +        }
 +
 +        override fun onBindViewHolder(holder: FolderHolder, position: Int) {
@@ -718,24 +820,68 @@ index 000000000..00d12190e
 +                val index = holder.adapterPosition
 +                if (index != RecyclerView.NO_POSITION) listener?.onFolderClick(index)
 +            }
-+            val folderIcon = if (Emoji.isValidEmoji(filter.name)) filter.name else FolderIcons.emoji(account, filter)
-+            holder.icon.text = Emoji.replaceEmoji(folderIcon, holder.icon.paint.fontMetricsInt, false)
-+            holder.icon.alpha = if (filter.locked) 0.55f else 1f
++
++            val customEmoji = if (filter.isDefault) null else firstCustomEmoji(filter)
++            val iconAlpha = if (filter.locked) 0.55f else 1f
++            if (customEmoji != null) {
++                holder.icon.visibility = View.GONE
++                holder.customIcon.visibility = View.VISIBLE
++                holder.customIcon.alpha = iconAlpha
++                val cacheType = if (filter.title_noanimate) {
++                    AnimatedEmojiDrawable.CACHE_TYPE_NOANIMATE_FOLDER
++                } else {
++                    AnimatedEmojiDrawable.CACHE_TYPE_TAB_STRIP
++                }
++                val iconColor = color(if (selected) Theme.key_windowBackgroundWhiteBlueText else Theme.key_windowBackgroundWhiteGrayText)
++                holder.setCustomIcon(AnimatedEmojiDrawable.make(account, cacheType, customEmoji.document_id), iconColor)
++            } else {
++                holder.clearCustomIcon()
++                holder.customIcon.visibility = View.GONE
++                holder.icon.visibility = View.VISIBLE
++                val folderIcon = if (!filter.isDefault && Emoji.isValidEmoji(filter.name)) filter.name else FolderIcons.emoji(account, filter)
++                holder.icon.text = Emoji.replaceEmoji(folderIcon, holder.icon.paint.fontMetricsInt, false)
++                holder.icon.alpha = iconAlpha
++            }
++
++            val labelText = labelFor(filter, customEmoji)
++            if (labelText.isNotEmpty()) {
++                holder.label.visibility = View.VISIBLE
++                holder.label.text = Emoji.replaceEmoji(labelText, holder.label.paint.fontMetricsInt, false)
++                holder.label.alpha = iconAlpha
++            } else {
++                holder.label.visibility = View.GONE
++            }
++
 +            holder.badge.visibility = if (item.unread > 0) View.VISIBLE else View.GONE
 +            holder.badge.text = if (item.unread > 99) "99+" else LocaleController.formatNumber(item.unread.toLong(), ',')
 +            holder.lock.visibility = if (filter.locked) View.VISIBLE else View.GONE
 +        }
 +
++        override fun onViewRecycled(holder: FolderHolder) {
++            holder.clearCustomIcon()
++        }
++
++        override fun onViewAttachedToWindow(holder: FolderHolder) {
++            holder.attachCustomIcon()
++        }
++
++        override fun onViewDetachedFromWindow(holder: FolderHolder) {
++            holder.detachCustomIcon()
++        }
++
 +        private fun bindColors(holder: FolderHolder, selected: Boolean) {
 +            val accent = color(Theme.key_windowBackgroundWhiteBlueText)
++            val secondary = color(Theme.key_windowBackgroundWhiteGrayText)
 +            holder.row.background = Theme.createSimpleSelectorRoundRectDrawable(
 +                AndroidUtilities.dp(12f),
 +                if (selected) Theme.multAlpha(accent, 0.14f) else 0,
 +                color(Theme.key_listSelector)
 +            )
++            holder.label.setTextColor(if (selected) accent else secondary)
++            holder.label.typeface = if (selected) AndroidUtilities.bold() else null
 +            holder.badge.setTextColor(color(Theme.key_featuredStickers_buttonText))
 +            holder.badge.background = Theme.createRoundRectDrawable(AndroidUtilities.dp(9f), color(Theme.key_featuredStickers_unread))
-+            holder.lock.colorFilter = PorterDuffColorFilter(color(Theme.key_windowBackgroundWhiteGrayText), PorterDuff.Mode.SRC_IN)
++            holder.lock.colorFilter = PorterDuffColorFilter(secondary, PorterDuff.Mode.SRC_IN)
 +        }
 +
 +        override fun getItemCount() = items.size
@@ -744,9 +890,37 @@ index 000000000..00d12190e
 +    private class FolderHolder(
 +        val row: FrameLayout,
 +        val icon: TextView,
++        val customIcon: ImageView,
++        val label: TextView,
 +        val badge: TextView,
 +        val lock: ImageView
-+    ) : RecyclerView.ViewHolder(row)
++    ) : RecyclerView.ViewHolder(row) {
++        private var customDrawable: AnimatedEmojiDrawable? = null
++
++        fun setCustomIcon(drawable: AnimatedEmojiDrawable, tintColor: Int) {
++            if (customDrawable !== drawable) {
++                customDrawable?.removeView(customIcon)
++                customDrawable = drawable
++                customIcon.setImageDrawable(drawable)
++                drawable.addView(customIcon)
++            }
++            drawable.setColorFilter(PorterDuffColorFilter(tintColor, PorterDuff.Mode.SRC_IN))
++        }
++
++        fun attachCustomIcon() {
++            customDrawable?.addView(customIcon)
++        }
++
++        fun detachCustomIcon() {
++            customDrawable?.removeView(customIcon)
++        }
++
++        fun clearCustomIcon() {
++            customDrawable?.removeView(customIcon)
++            customDrawable = null
++            customIcon.setImageDrawable(null)
++        }
++    }
 +
 +    companion object {
 +        const val WIDTH_DP = 72
