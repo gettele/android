@@ -591,3 +591,15 @@ After two pre-data connect timeouts on one download slot, the native socket latc
 |---|
 | [`0372-fix-fall-back-stalled-downloads.patch`](../patches/android/0372-fix-fall-back-stalled-downloads.patch) |
 
+<a id="a029"></a>
+
+## A029 — Custom app fonts per UI role
+
+**Type:** `original` · **Status:** `active`
+
+Adds independent custom font selection per UI role (headings and names, message text, monospace and code, interface) with built-in presets and local `.ttf`/`.otf`/`.ttc` font file import validated off the UI thread. Includes a live preview card under `tele → interface → appearance → Fonts` and leaves stock rendering untouched while disabled.
+
+| patch |
+|---|
+| [`0386-feat-add-custom-app-fonts-per-ui-role.patch`](../patches/android/0386-feat-add-custom-app-fonts-per-ui-role.patch) |
+
