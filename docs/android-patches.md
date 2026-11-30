@@ -615,3 +615,15 @@ Adds a `tele → chats → Chat features` toggle (default off) that unlocks Tele
 |---|
 | [`0387-feat-unlock-on-device-speech-to-text-without-premium.patch`](../patches/android/0387-feat-unlock-on-device-speech-to-text-without-premium.patch) |
 
+<a id="a031"></a>
+
+## A031 — Open chat calendar on floating date long press
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele → chats → Chat features` toggle (default off) so long-pressing the floating date pill while scrolling a chat opens the chat `CalendarActivity` at that date while preserving stock tap-to-jump-up behavior.
+
+| patch |
+|---|
+| [`0388-feat-open-calendar-on-floating-date-long-press.patch`](../patches/android/0388-feat-open-calendar-on-floating-date-long-press.patch) |
+
