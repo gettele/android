@@ -603,3 +603,15 @@ Adds independent custom font selection per UI role (headings and names, message 
 |---|
 | [`0386-feat-add-custom-app-fonts-per-ui-role.patch`](../patches/android/0386-feat-add-custom-app-fonts-per-ui-role.patch) |
 
+<a id="a030"></a>
+
+## A030 — On-device speech to text without Premium
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele → chats → Chat features` toggle (default off) that unlocks Telegram's on-device `tinyasr`/`tinylid` speech recognition features (Speech to Text settings, local voice transcription, dictation and live call captions) without requiring Telegram Premium, keeping server-side transcription untouched.
+
+| patch |
+|---|
+| [`0387-feat-unlock-on-device-speech-to-text-without-premium.patch`](../patches/android/0387-feat-unlock-on-device-speech-to-text-without-premium.patch) |
+
