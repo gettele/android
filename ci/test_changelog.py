@@ -346,11 +346,20 @@ class AnnounceTest(Fixture):
         message = announce.message(self.built([item(patches=[PATCH], default='off')]), REPO)
         link = f'[0333](https://github.com/{REPO}/blob/abc123/patches/android/{PATCH})'
         self.assertIn(link, message)
-        self.assertIn(f'{link}, settings → tele, off', message)
+        self.assertIn(f'{link}, [settings → tele](tg://settings/tele), off', message)
         self.assertNotIn('all 333 patches', message)
         self.assertIn('careful, this one moves data', message)
         self.assertIn('thanks for testing', message)
         self.assertTrue(message.endswith('<footer>#android</footer>'))
+
+    def test_where_links_to_setting_deep_link(self):
+        with_option = item(where='tele → privacy → local password', options=['tele-stars-lock'], default='off')
+        with_page = item(where='tele → interface → appearance', default='always on')
+        non_tele = item(where='group members', default='always on')
+        message = announce.message(self.built([with_option, with_page, non_tele]), REPO)
+        self.assertIn('[tele → privacy → local password](tg://settings/tele?highlight=tele-stars-lock)', message)
+        self.assertIn('[tele → interface → appearance](tg://settings/tele/interface)', message)
+        self.assertIn('(group members, always on)', message)
 
     def test_patch_links_quote_the_revision(self):
         message = announce.message(self.built([item(patches=[PATCH])], revision='feature/branch'), REPO)

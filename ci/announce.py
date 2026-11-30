@@ -17,6 +17,46 @@ from urllib.parse import quote
 from changelog import PATCH, android_url, base_version, grouped, patch_url, section_title
 
 
+PAGE_SLUGS = {
+    'interface': 'interface',
+    'chats': 'chats',
+    'messages': 'messages',
+    'sending': 'sending',
+    'notifications': 'notifications',
+    'menus': 'menus',
+    'privacy': 'privacy',
+    'profiles': 'profiles',
+    'profiles and ids': 'profiles',
+    'bots': 'bots',
+    'debug': 'debug',
+    'money': 'money',
+    'server': 'server',
+    'backup': 'backup',
+    'updates': 'updates',
+    "what's new": 'new',
+}
+
+
+def setting_url(item):
+    options = item.get('options') or []
+    if options:
+        return f'tg://settings/tele?highlight={quote(options[0], safe="")}'
+    where = (item.get('where') or '').strip()
+    if not where:
+        return None
+    parts = [part.strip().lower() for part in where.split('→')]
+    if parts and parts[0] == 'settings':
+        parts = parts[1:]
+    if not parts or parts[0] != 'tele':
+        return None
+    if len(parts) == 1:
+        return 'tg://settings/tele'
+    slug = PAGE_SLUGS.get(parts[1])
+    if slug:
+        return f'tg://settings/tele/{slug}'
+    return 'tg://settings/tele'
+
+
 def escape(text):
     text = re.sub(r'([\\`*_\[\]()~=|$!#+\-])', r'\\\1', text)
     return text.replace('<', '&#60;')
@@ -29,7 +69,14 @@ def item_line(item, repo, revision):
         match = PATCH.match(name)
         number = match.group(1) if match else name
         links.append(f'[{number}]({patch_url(repo, revision, name)})')
-    meta = links + [escape(value) for value in (item.get('where', ''), item.get('default', '')) if value]
+    meta = list(links)
+    where = item.get('where', '')
+    if where:
+        url = setting_url(item)
+        meta.append(f'[{escape(where)}]({url})' if url else escape(where))
+    default = item.get('default', '')
+    if default:
+        meta.append(escape(default))
     suffix = f' ({", ".join(meta)})' if meta else ''
     return f'- {escape(item["text"])}{suffix}'
 
