@@ -4,13 +4,11 @@ Date: Wed, 11 Nov 2026 04:25:26 +0300
 Subject: [PATCH] feat: improve round video controls
 
 ---
- .../messenger/camera/Camera2Session.java      |  71 +-
  .../messenger/camera/CameraSession.java       |  20 +
  .../java/org/telegram/ui/ChatActivity.java    |  20 +
- .../ui/Components/ChatActivityEnterView.java  | 139 ++-
- .../ui/Components/InstantCameraView.java      | 192 ++++-
+ .../ui/Components/ChatActivityEnterView.java  | 125 ++-
  .../ui/Components/InstantCameraView2.java     | 118 ++-
- .../ui/Components/InstantCameraViewBase.java  |  24 +
+ .../ui/Components/InstantCameraViewBase.java  |  15 +
  .../round/RoundVideoCameraController.java     | 213 ++++-
  .../recorder/round/RoundVideoGlProcessor.java |  16 +-
  .../recorder/round/RoundVideoSession.java     |  78 +-
@@ -21,147 +19,11 @@ Subject: [PATCH] feat: improve round video controls
  .../src/main/java/tele/helpers/TeleTextRu.kt  |   3 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |   3 +
  .../tele/ui/settings/TeleSettingsActivity.kt  |   6 +
- 17 files changed, 1873 insertions(+), 67 deletions(-)
+ 15 files changed, 1622 insertions(+), 32 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoom.kt
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoomLenses.kt
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoomPolicy.kt
 
-diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/camera/Camera2Session.java b/TMessagesProj/src/main/java/org/telegram/messenger/camera/Camera2Session.java
-index 03c94b2d64..85d57fafe3 100644
---- a/TMessagesProj/src/main/java/org/telegram/messenger/camera/Camera2Session.java
-+++ b/TMessagesProj/src/main/java/org/telegram/messenger/camera/Camera2Session.java
-@@ -37,6 +37,9 @@ import org.telegram.messenger.MessagesController;
- import org.telegram.messenger.UserConfig;
- import org.telegram.messenger.Utilities;
- 
-+import tele.TeleConfig;
-+import tele.helpers.RoundZoomLenses;
-+
- import java.io.File;
- import java.io.FileOutputStream;
- import java.io.IOException;
-@@ -73,6 +76,8 @@ public class Camera2Session {
-     private Rect sensorSize;
-     private float maxZoom = 1f;
-     private float currentZoom = 1f;
-+    private float teleZoomRatio = Float.NaN;
-+    private Range<Float> teleZoomRange;
- 
-     private final Size previewSize;
- 
-@@ -85,6 +90,7 @@ public class Camera2Session {
-         final CameraManager cameraManager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
- 
-         float bestAspectRatio = 0;
-+        int bestCoverage = -1;
-         Size bestSize = null;
-         String cameraId = null;
-         try {
-@@ -102,17 +108,30 @@ public class Camera2Session {
-                 if ((viewWidth / (float) viewHeight >= 1f) != (cameraAspectRatio >= 1f)) {
-                     cameraAspectRatio = 1f / cameraAspectRatio;
-                 }
--                if (bestAspectRatio <= 0 || Math.abs((float) viewWidth / viewHeight - bestAspectRatio) > Math.abs((float) viewWidth / viewHeight - cameraAspectRatio)) {
--                    if (confMap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
--                        Size size = chooseOptimalSize(confMap.getOutputSizes(SurfaceTexture.class), viewWidth, viewHeight, false);
--                        if (size != null) {
-+                if (confMap != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-+                    Size size = chooseOptimalSize(confMap.getOutputSizes(SurfaceTexture.class), viewWidth, viewHeight, false);
-+                    if (size != null) {
-+                        final float viewAspectRatio = (float) viewWidth / viewHeight;
-+                        final float bestDistance = bestAspectRatio <= 0
-+                                ? Float.MAX_VALUE
-+                                : Math.abs(viewAspectRatio - bestAspectRatio);
-+                        final float distance = Math.abs(viewAspectRatio - cameraAspectRatio);
-+                        final int coverage = TeleConfig.ROUND_ZOOM.getValue()
-+                                ? RoundZoomLenses.lensCoverage(id)
-+                                : 0;
-+                        final boolean closer = bestAspectRatio <= 0 || bestDistance > distance + 0.0001f;
-+                        final boolean tie = bestAspectRatio > 0
-+                                && Math.abs(bestDistance - distance) <= 0.0001f;
-+                        final boolean richer = tie
-+                                && TeleConfig.ROUND_ZOOM.getValue()
-+                                && coverage > bestCoverage;
-+                        if (closer || richer) {
-                             bestAspectRatio = cameraAspectRatio;
-+                            bestCoverage = coverage;
-                             cameraId = id;
-                             bestSize = size;
-                         }
-                     }
--                } else {
--
-                 }
-             }
-         } catch (Exception e) {
-@@ -196,6 +215,9 @@ public class Camera2Session {
-             sensorSize = cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-             final Float value = cameraCharacteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
-             maxZoom = (value == null || value < 1f) ? 1f : value;
-+            teleZoomRange = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-+                    ? cameraCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
-+                    : null;
-             cameraManager.openCamera(cameraId, cameraStateCallback, handler);
-         } catch (Exception e) {
-             FileLog.e(e);
-@@ -374,6 +396,7 @@ public class Camera2Session {
-         if (!isInitiated()) return;
-         if (captureRequestBuilder == null || cameraDevice == null || sensorSize == null) return;
- 
-+        teleZoomRatio = Float.NaN;
-         currentZoom = Utilities.clamp(value, maxZoom, 1f);
-         updateCaptureRequest();
- 
-@@ -384,6 +407,36 @@ public class Camera2Session {
-         }
-     }
- 
-+    public void tele_setZoomRatio(float ratio) {
-+        if (!isInitiated()) return;
-+        if (captureRequestBuilder == null || cameraDevice == null || sensorSize == null) return;
-+
-+        float lower = teleZoomRange != null ? teleZoomRange.getLower() : 1f;
-+        float upper = teleZoomRange != null ? teleZoomRange.getUpper() : maxZoom;
-+        teleZoomRatio = Utilities.clamp(ratio, upper, lower);
-+        currentZoom = teleZoomRatio;
-+        updateCaptureRequest();
-+
-+        try {
-+            captureSession.setRepeatingRequest(captureRequestBuilder.build(), null, handler);
-+        } catch (Exception e) {
-+            FileLog.e(e);
-+        }
-+    }
-+
-+    public float tele_getZoomRatio() {
-+        return Float.isNaN(teleZoomRatio) ? currentZoom : teleZoomRatio;
-+    }
-+
-+    public float tele_getMinZoomRatio() {
-+        return teleZoomRange != null ? teleZoomRange.getLower() : 1f;
-+    }
-+
-+    public float tele_getMaxZoomRatio() {
-+        return teleZoomRange != null ? teleZoomRange.getUpper() : maxZoom;
-+    }
-+
-+
-     private boolean flashing;
-     public void setFlash(boolean flash) {
-         if (flashing != flash) {
-@@ -523,7 +576,11 @@ public class Camera2Session {
-                 captureRequestBuilder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
-             }
- 
--            if (sensorSize != null && Math.abs(currentZoom - 1f) >= 0.01f) {
-+            if (!Float.isNaN(teleZoomRatio)
-+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-+                    && teleZoomRange != null) {
-+                captureRequestBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, teleZoomRatio);
-+            } else if (sensorSize != null && currentZoom > 1.01f) {
-                 final int centerX = sensorSize.width() / 2;
-                 final int centerY = sensorSize.height() / 2;
-                 final int deltaX = (int) ((0.5f * sensorSize.width()) / currentZoom);
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/camera/CameraSession.java b/TMessagesProj/src/main/java/org/telegram/messenger/camera/CameraSession.java
 index 0fce940062..da51c28136 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/camera/CameraSession.java
@@ -194,7 +56,7 @@ index 0fce940062..da51c28136 100644
          currentZoom = value;
          if (isVideo && Camera.Parameters.FLASH_MODE_ON.equals(currentFlashMode)) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 5e87b0ebf5..0baaae01a8 100644
+index 4282d462b3..4481744cd9 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -2577,6 +2577,23 @@ public class ChatActivity extends BaseFragment implements
@@ -221,7 +83,7 @@ index 5e87b0ebf5..0baaae01a8 100644
          @Override
          public void needChangeVideoPreviewState(int state, float seekProgress) {
              if (instantCameraView != null) {
-@@ -37013,6 +37030,9 @@ public class ChatActivity extends BaseFragment implements
+@@ -37548,6 +37565,9 @@ public class ChatActivity extends BaseFragment implements
      }
  
      public boolean checkRecordLocked(boolean invoked, boolean forceCloseOnDiscard) {
@@ -232,7 +94,7 @@ index 5e87b0ebf5..0baaae01a8 100644
              if (invoked) {
                  final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), themeDelegate);
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-index b9ab136ca0..efa2a879ac 100644
+index 657295cae3..32d4d63bc9 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 @@ -327,6 +327,12 @@ public class ChatActivityEnterView extends FrameLayout implements
@@ -260,43 +122,28 @@ index b9ab136ca0..efa2a879ac 100644
      public int recordingGuid;
      private boolean forceShowSendButton;
      private boolean allowAnimatedEmoji;
-@@ -1029,19 +1040,37 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -1152,15 +1163,25 @@ public class ChatActivityEnterView extends FrameLayout implements
                          return;
                      }
                  }
--                if (!CameraController.getInstance().isCameraInitied()) {
--                    CameraController.getInstance().initCamera(onFinishInitCameraRunnable);
-+                if (tele.TeleConfig.MANUAL_ROUND_START.getValue()) {
-+                    if (!recordingAudioVideo && !teleRoundPreview) {
-+                        teleRoundPreview = true;
-+                        teleRoundStartClick = false;
-+                        teleOpenPreviewRunnable = () -> {
-+                            teleOpenPreviewRunnable = null;
-+                            if (teleRoundPreview && delegate != null) {
-+                                delegate.needShowRoundVideoPreview();
-+                            }
-+                        };
-+                        if (!CameraController.getInstance().isCameraInitied()) {
-+                            CameraController.getInstance().initCamera(teleOpenPreviewRunnable);
-+                        } else {
-+                            teleOpenPreviewRunnable.run();
-+                        }
-+                    }
-                 } else {
--                    onFinishInitCameraRunnable.run();
--                }
+-                delegate.needStartRecordVideo(0, true, 0, 0, 0, 0, 0);
 -                if (!recordingAudioVideo) {
 -                    recordingAudioVideo = true;
 -                    updateRecordInterface(RECORD_STATE_ENTER, true);
 -                    if (recordCircle != null) {
 -                        recordCircle.showWaves(false, false);
-+                    if (!CameraController.getInstance().isCameraInitied()) {
-+                        CameraController.getInstance().initCamera(onFinishInitCameraRunnable);
-+                    } else {
-+                        onFinishInitCameraRunnable.run();
++                if (tele.TeleConfig.MANUAL_ROUND_START.getValue()) {
++                    if (!recordingAudioVideo && !teleRoundPreview) {
++                        teleRoundPreview = true;
++                        teleRoundStartClick = false;
++                        if (delegate != null) {
++                            delegate.needShowRoundVideoPreview();
++                        }
                      }
 -                    if (recordTimerView != null) {
 -                        recordTimerView.reset();
++                } else {
++                    delegate.needStartRecordVideo(0, true, 0, 0, 0, 0, 0);
 +                    if (!recordingAudioVideo) {
 +                        recordingAudioVideo = true;
 +                        updateRecordInterface(RECORD_STATE_ENTER, true);
@@ -309,7 +156,7 @@ index b9ab136ca0..efa2a879ac 100644
                      }
                  }
              } else {
-@@ -3606,6 +3635,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -3820,6 +3841,7 @@ public class ChatActivityEnterView extends FrameLayout implements
  
          public void setTransformToSeekbar(float value) {
              transformToSeekbar = value;
@@ -317,7 +164,7 @@ index b9ab136ca0..efa2a879ac 100644
              invalidate();
          }
  
-@@ -4213,6 +4243,14 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -4392,6 +4414,14 @@ public class ChatActivityEnterView extends FrameLayout implements
                  }
                  createRecordCircle();
                  if (motionEvent.getAction() == MotionEvent.ACTION_DOWN) {
@@ -331,8 +178,8 @@ index b9ab136ca0..efa2a879ac 100644
 +                    }
                      if (recordCircle.isSendButtonVisible()) {
                          if (dictHoldMode && !isInVideoMode()) { // [DICT-VOICE] the locked circle sends the text, not the voice
-                             dictVoiceSend();
-@@ -4315,6 +4353,14 @@ public class ChatActivityEnterView extends FrameLayout implements
+                             // (on the lift, not the press: a long press is the send button's options, as for any text)
+@@ -4497,6 +4527,14 @@ public class ChatActivityEnterView extends FrameLayout implements
                          startDictationFromRecording();
                          return true;
                      }
@@ -347,7 +194,7 @@ index b9ab136ca0..efa2a879ac 100644
                      if (motionEvent.getAction() == MotionEvent.ACTION_CANCEL && recordingAudioVideo) {
                          if (slideToCancelProgress < 0.7f) {
                              if (hasRecordVideo && isInVideoMode()) {
-@@ -4341,6 +4387,14 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -4522,6 +4560,14 @@ public class ChatActivityEnterView extends FrameLayout implements
                          return false;
                      }
  
@@ -362,7 +209,7 @@ index b9ab136ca0..efa2a879ac 100644
                      float x = motionEvent.getX() + audioVideoButtonContainer.getX();
                      float dist = (x - startedDraggingX);
                      float alpha = 1.0f + dist / distCanMove;
-@@ -6777,6 +6831,8 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -7081,6 +7127,8 @@ public class ChatActivityEnterView extends FrameLayout implements
          controlsView = new ControlsView(getContext());
          controlsView.setVisibility(GONE);
          sizeNotifierLayout.addView(controlsView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM));
@@ -371,7 +218,7 @@ index b9ab136ca0..efa2a879ac 100644
      }
  
      public boolean isRecordCircleOrControlsView(View view) {
-@@ -9944,7 +10000,33 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -10701,7 +10749,33 @@ public class ChatActivityEnterView extends FrameLayout implements
          return dictation;
      }
  
@@ -403,9 +250,9 @@ index b9ab136ca0..efa2a879ac 100644
 +        teleRoundPreview = false;
 +        teleRoundStartClick = false;
          if (hasRecordVideo && isInVideoMode()) {
-             CameraController.getInstance().cancelOnInitRunnable(onFinishInitCameraRunnable);
              delegate.needStartRecordVideo(5, true, 0, 0, voiceOnce ? 0x7FFFFFFF : 0, effectId, 0);
-@@ -10257,6 +10339,12 @@ public class ChatActivityEnterView extends FrameLayout implements
+             sendButton.setEffect(effectId = 0);
+@@ -11013,6 +11087,12 @@ public class ChatActivityEnterView extends FrameLayout implements
              dictation.onDestroy();
              dictation = null;
          }
@@ -418,7 +265,7 @@ index b9ab136ca0..efa2a879ac 100644
          if (audioTimelineView != null) {
              audioTimelineView.destroy();
          }
-@@ -10970,6 +11058,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -11726,6 +11806,7 @@ public class ChatActivityEnterView extends FrameLayout implements
              resizeForTopView(true);
          }
          requestLayout();
@@ -426,7 +273,7 @@ index b9ab136ca0..efa2a879ac 100644
      }
  
      public boolean isMessageWebPageSearchEnabled() {
-@@ -13049,6 +13138,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -13840,6 +13921,7 @@ public class ChatActivityEnterView extends FrameLayout implements
              if (controlsView != null) {
                  controlsView.setVisibility(VISIBLE);
              }
@@ -434,7 +281,7 @@ index b9ab136ca0..efa2a879ac 100644
              if (recordDot != null) {
                  recordDot.resetAlpha();
                  recordDot.prepareTrash(); // [VOICE-TRASH] the outline bin's first frame is decoded before any cancel
-@@ -17816,6 +17906,9 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -18671,6 +18753,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                  } else {
                      updateRecordInterface(RECORD_STATE_CANCEL, true);
                  }
@@ -444,7 +291,7 @@ index b9ab136ca0..efa2a879ac 100644
              }
          } else if (id == NotificationCenter.recordStarted) {
              int guid = (Integer) args[0];
-@@ -17839,6 +17932,11 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -18694,6 +18779,11 @@ public class ChatActivityEnterView extends FrameLayout implements
              if (recordDot != null) {
                  recordDot.enterAnimation = false;
              }
@@ -456,7 +303,7 @@ index b9ab136ca0..efa2a879ac 100644
          } else if (id == NotificationCenter.recordPaused) {
              recordingAudioVideo = false;
              audioToSend = null;
-@@ -20167,6 +20265,25 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -21134,6 +21224,25 @@ public class ChatActivityEnterView extends FrameLayout implements
          }
  
          resizeForTopView(visibility > 0);
@@ -482,324 +329,8 @@ index b9ab136ca0..efa2a879ac 100644
      }
  
  
-diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView.java
-index 1cc89d73b9..51f8439084 100644
---- a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView.java
-+++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView.java
-@@ -106,6 +106,9 @@ import org.telegram.ui.Stories.recorder.DualCameraView;
- import org.telegram.ui.Stories.recorder.FlashViews;
- import org.telegram.ui.Stories.recorder.StoryEntry;
- 
-+import tele.TeleConfig;
-+import tele.helpers.RoundZoomView;
-+
- import java.io.File;
- import java.io.FileOutputStream;
- import java.io.IOException;
-@@ -174,6 +177,8 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-     private long recordStartTime;
-     private long recordPlusTime;
-     private boolean recording;
-+    private volatile boolean tele_previewOnly;
-+    private volatile boolean tele_startRequested;
-     private long recordedTime;
-     private boolean cancelled;
- 
-@@ -265,6 +270,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
- 
-     private final LinearLayout buttonsLayout;
-     private final int buttonsSizePx;
-+    private RoundZoomView tele_roundZoom;
- 
- 
-     @SuppressLint("ClickableViewAccessibility")
-@@ -433,6 +439,66 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-         };
-         addView(textureOverlayView, new LayoutParams(AndroidUtilities.roundPlayingMessageSize, AndroidUtilities.roundPlayingMessageSize, Gravity.CENTER));
- 
-+        tele_roundZoom = RoundZoomView.attach(this, new RoundZoomView.Host() {
-+            @Override
-+            public boolean isFrontCamera() {
-+                return isFrontface;
-+            }
-+
-+            @Override
-+            public boolean supportsLensStops() {
-+                return useCamera2;
-+            }
-+
-+            @Override
-+            public String rearCameraId() {
-+                if (isFrontface || !useCamera2 || camera2SessionCurrent == null) {
-+                    return null;
-+                }
-+                return camera2SessionCurrent.cameraId;
-+            }
-+
-+            @Override
-+            public float minZoomRatio() {
-+                if (useCamera2) {
-+                    return camera2SessionCurrent == null ? 1f : camera2SessionCurrent.tele_getMinZoomRatio();
-+                }
-+                return cameraSession == null ? 1f : cameraSession.tele_getMinZoomRatio();
-+            }
-+
-+            @Override
-+            public float maxZoomRatio() {
-+                return tele_maxZoomRatio();
-+            }
-+
-+            @Override
-+            public float currentZoomRatio() {
-+                return tele_currentZoomRatio();
-+            }
-+
-+            @Override
-+            public void applyZoomRatio(float ratio) {
-+                if (useCamera2) {
-+                    if (camera2SessionCurrent != null) {
-+                        camera2SessionCurrent.tele_setZoomRatio(ratio);
-+                    }
-+                } else if (cameraSession != null) {
-+                    cameraSession.tele_setZoomRatio(ratio);
-+                }
-+            }
-+
-+            @Override
-+            public boolean isZoomAvailable() {
-+                return TeleConfig.ROUND_ZOOM.getValue()
-+                        && (recording || tele_isCameraPreview())
-+                        && cameraReady
-+                        && !flipAnimationInProgress
-+                        && isCameraSessionInitiated()
-+                        && (tele_maxZoomRatio() > 1.001f || tele_minZoomRatio() < 0.999f);
-+            }
-+        });
-+        tele_roundZoom.setAnchor(cameraContainer, 0);
-+
-         setVisibilityFromPause = false;
-         setVisibility(INVISIBLE);
-     }
-@@ -442,6 +508,39 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-         drawable.setPadding(dp(6));
-         drawable.setRadius(dp(21));
-         buttonsLayout.setBackground(drawable);
-+        if (tele_roundZoom != null) {
-+            tele_roundZoom.setGlassBackground(factory, colorProvider);
-+        }
-+    }
-+
-+    private float tele_maxZoomRatio() {
-+        if (useCamera2) {
-+            return camera2SessionCurrent == null ? 1f : camera2SessionCurrent.tele_getMaxZoomRatio();
-+        }
-+        return cameraSession == null ? 1f : cameraSession.tele_getMaxZoomRatio();
-+    }
-+
-+    private float tele_minZoomRatio() {
-+        if (useCamera2) {
-+            return camera2SessionCurrent == null ? 1f : camera2SessionCurrent.tele_getMinZoomRatio();
-+        }
-+        return cameraSession == null ? 1f : cameraSession.tele_getMinZoomRatio();
-+    }
-+
-+    private float tele_currentZoomRatio() {
-+        if (useCamera2) {
-+            return camera2SessionCurrent == null ? 1f : camera2SessionCurrent.tele_getZoomRatio();
-+        }
-+        return cameraSession == null ? 1f : cameraSession.tele_getZoomRatio();
-+    }
-+
-+    private void tele_updateRoundZoom() {
-+        if (tele_roundZoom == null) return;
-+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
-+            AndroidUtilities.runOnUIThread(this::tele_updateRoundZoom);
-+            return;
-+        }
-+        tele_roundZoom.refresh();
-     }
- 
-     private Boolean wasFlashing;
-@@ -457,6 +556,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-             }
-         }
- 
-+        tele_updateRoundZoom();
-         if (useCamera2) {
-             if (camera2Sessions[1] != null) {
-                 camera2Sessions[1].setFlash(flashing && !isFrontface && recording);
-@@ -685,7 +785,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-             } else {
-                 videoEncoder.pause();
-             }
--        } else if (videoEncoder != null) {
-+        } else if (videoEncoder != null && !tele_previewOnly) {
-             videoEncoder.resume();
-             hideCamera(false);
-             if (videoPlayer != null) {
-@@ -706,6 +806,31 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-         return !recording;
-     }
- 
-+    @Override
-+    public void tele_showPreview(boolean fromPaused) {
-+        tele_previewOnly = true;
-+        tele_startRequested = false;
-+        showCamera(fromPaused);
-+    }
-+
-+    @Override
-+    public void tele_startRecording() {
-+        if (!tele_previewOnly) {
-+            return;
-+        }
-+        tele_previewOnly = false;
-+        tele_startRequested = true;
-+        MediaController.getInstance().requestRecordAudioFocus(true);
-+        if (cameraThread != null) {
-+            cameraThread.requestRender(surfaceIndex == 0, surfaceIndex == 1);
-+        }
-+    }
-+
-+    @Override
-+    public boolean tele_isCameraPreview() {
-+        return tele_previewOnly;
-+    }
-+
-     public void showCamera(boolean fromPaused) {
-         if (textureView != null) {
-             return;
-@@ -871,7 +996,9 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-         setVisibility(VISIBLE);
- 
-         startAnimation(true, fromPaused);
--        MediaController.getInstance().requestRecordAudioFocus(true);
-+        if (!tele_previewOnly) {
-+            MediaController.getInstance().requestRecordAudioFocus(true);
-+        }
-     }
- 
-     public InstantViewCameraContainer getCameraContainer() {
-@@ -880,6 +1007,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
- 
-     public void startAnimation(boolean open, boolean fromPaused) {
-         dispatchAnimationState(open, fromPaused);
-+        if (tele_roundZoom != null) tele_roundZoom.setHostOpen(open);
-         if (animatorSet != null) {
-             animatorSet.removeAllListeners();
-             animatorSet.cancel();
-@@ -973,7 +1101,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-     }
- 
-     public void send(int state, boolean notify, int scheduleDate, int scheduleRepeatPeriod, int ttl, long effectId, long stars) {
--        if (textureView == null) {
-+        if (textureView == null || tele_previewOnly) {
-             return;
-         }
-         stopProgressTimer();
-@@ -1079,6 +1207,8 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-     }
- 
-     public void cancel(boolean byGesture) {
-+        tele_previewOnly = false;
-+        tele_startRequested = false;
-         stopProgressTimer();
-         if (videoPlayer != null) {
-             videoPlayer.releasePlayer(true);
-@@ -1125,6 +1255,8 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-     }
- 
-     public void hideCamera(boolean async) {
-+        tele_previewOnly = false;
-+        tele_startRequested = false;
-         destroy(async);
-         cameraContainer.setTranslationX(0);
-         textureOverlayView.setTranslationX(0);
-@@ -1847,36 +1979,44 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
- 
-             boolean captureFirstFrameThumb = false;
-             if (!recording) {
--                if (videoEncoder == null) {
--                    videoEncoder = new VideoRecorder();
--                }
--                if (videoEncoder.started) {
-+                if (tele_previewOnly && !tele_startRequested) {
-                     if (!cameraReady) {
-                         cameraReady = true;
-                         AndroidUtilities.runOnUIThread(() -> textureOverlayView.animate().setDuration(120).alpha(0.0f).setInterpolator(new DecelerateInterpolator()).start());
-+                        tele_updateRoundZoom();
-                     }
-                 } else {
--                    captureFirstFrameThumb = true;
--                }
--                videoEncoder.startRecording(cameraFile, EGL14.eglGetCurrentContext());
--                int orientation;
--                if (currentSession instanceof CameraSession) {
--                    orientation = ((CameraSession) currentSession).getCurrentOrientation();
--                } else if (currentSession instanceof Camera2Session) {
--                    orientation = ((Camera2Session) currentSession).getCurrentOrientation();
--                } else {
--                    orientation = 0;
--                }
--                if (orientation == 90 || orientation == 270) {
--                    float temp = scaleX;
--                    scaleX = scaleY;
--                    scaleY = temp;
-+                    if (videoEncoder == null) {
-+                        videoEncoder = new VideoRecorder();
-+                    }
-+                    if (videoEncoder.started) {
-+                        if (!cameraReady) {
-+                            cameraReady = true;
-+                            AndroidUtilities.runOnUIThread(() -> textureOverlayView.animate().setDuration(120).alpha(0.0f).setInterpolator(new DecelerateInterpolator()).start());
-+                        }
-+                    } else {
-+                        captureFirstFrameThumb = true;
-+                    }
-+                    videoEncoder.startRecording(cameraFile, EGL14.eglGetCurrentContext());
-+                    int orientation;
-+                    if (currentSession instanceof CameraSession) {
-+                        orientation = ((CameraSession) currentSession).getCurrentOrientation();
-+                    } else if (currentSession instanceof Camera2Session) {
-+                        orientation = ((Camera2Session) currentSession).getCurrentOrientation();
-+                    } else {
-+                        orientation = 0;
-+                    }
-+                    if (orientation == 90 || orientation == 270) {
-+                        float temp = scaleX;
-+                        scaleX = scaleY;
-+                        scaleY = temp;
-+                    }
-+                    recording = true;
-+                    updateFlash();
-                 }
--                recording = true;
--                updateFlash();
-             }
- 
--            if (videoEncoder != null && (surfaceIndex == 0 && updateTexImage1 || surfaceIndex == 1 && updateTexImage2)) {
-+            if (!tele_previewOnly && videoEncoder != null && (surfaceIndex == 0 && updateTexImage1 || surfaceIndex == 1 && updateTexImage2)) {
-                 videoEncoder.frameAvailable(cameraSurface[surfaceIndex], bothCameras ? surfaceIndex : cameraId, System.nanoTime());
-             }
- 
-@@ -3865,6 +4005,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-                 float zoom = Math.min(1f, Math.max(0, pinchScale - 1f));
-                 cameraSession.setZoom(zoom);
-             }
-+            if (tele_roundZoom != null) tele_roundZoom.syncRatio(tele_currentZoomRatio());
-         } else if ((ev.getActionMasked() == MotionEvent.ACTION_UP || (ev.getActionMasked() == MotionEvent.ACTION_POINTER_UP && checkPointerIds(ev)) || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) && isInPinchToZoomTouchMode) {
-             isInPinchToZoomTouchMode = false;
-             finishZoom();
-@@ -3899,6 +4040,7 @@ public class InstantCameraView extends InstantCameraViewBase implements Notifica
-                         cameraSession.setZoom((float) valueAnimator.getAnimatedValue());
-                     }
-                 }
-+                if (tele_roundZoom != null) tele_roundZoom.syncRatio(tele_currentZoomRatio());
-             });
-             finishZoomTransition.addListener(new AnimatorListenerAdapter() {
-                 @Override
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
-index 9fb09d84ef..6e6a41ad0e 100644
+index 069cae34af..86af5b3431 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
 @@ -52,6 +52,9 @@ import org.telegram.ui.Components.voip.CellFlickerDrawable;
@@ -967,7 +498,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
          if (visibilityAnimator != null) {
              visibilityAnimator.removeAllListeners();
              visibilityAnimator.cancel();
-@@ -504,6 +603,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -503,6 +602,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
              long stars
      ) {
          if (session == null || stateInfo == null) return;
@@ -975,7 +506,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
          if (state == 3) {
              pauseForPreview();
              return;
-@@ -559,6 +659,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -558,6 +658,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
      public void cancel(boolean byGesture) {
          // A send that is already finishing is not cancelled by a late back press or gesture.
          if (isSendFinishing()) return;
@@ -983,7 +514,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
          // Refused once the result was delivered: the recording is being sent.
          if (session == null || !session.cancel()) return;
          pendingSend = null;
-@@ -770,6 +871,9 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -769,6 +870,9 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                  @NonNull RoundVideoSession.CameraCapabilities cameraCapabilities
          ) {
              capabilities = cameraCapabilities;
@@ -993,7 +524,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
              if (cameraCapabilities.getActiveFacing() != null) {
                  SharedSettings.roundVideoLastCamera.set(cameraCapabilities.getActiveFacing());
              }
-@@ -997,6 +1101,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -996,6 +1100,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                          ? RoundVideoSession.CameraFacing.BACK
                          : RoundVideoSession.CameraFacing.FRONT;
          if (session.setCameraFacing(facing)) {
@@ -1002,7 +533,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
              switchCameraDrawable.setCurrentFrame(0);
              switchCameraDrawable.start();
          }
-@@ -1043,6 +1149,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -1042,6 +1148,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                  && capabilities != null
                  && capabilities.getFlashType() != RoundVideoSession.FlashType.NONE);
          updateFlashIcon();
@@ -1010,7 +541,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
      }
  
      private void togglePreviewMuted() {
-@@ -1102,6 +1209,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -1101,6 +1208,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                              1f
                      );
              session.setZoom(zoomProgress);
@@ -1019,7 +550,7 @@ index 9fb09d84ef..6e6a41ad0e 100644
              return true;
          }
          if (event.getActionMasked() == MotionEvent.ACTION_POINTER_UP && pinchZoomActive) {
-@@ -1142,6 +1251,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -1141,6 +1250,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
          zoomResetAnimator.addUpdateListener(animation -> {
              zoomProgress = (float) animation.getAnimatedValue();
              if (session != null) session.setZoom(zoomProgress);
@@ -1032,10 +563,10 @@ index 9fb09d84ef..6e6a41ad0e 100644
          zoomResetAnimator.start();
      }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraViewBase.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraViewBase.java
-index f810bafa9e..2759193976 100644
+index e1548fcfcd..0b1650d56e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraViewBase.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraViewBase.java
-@@ -3,6 +3,7 @@ package org.telegram.ui.Components;
+@@ -4,6 +4,7 @@ import android.app.Activity;
  import android.content.Context;
  import android.graphics.Paint;
  import android.graphics.RectF;
@@ -1043,30 +574,7 @@ index f810bafa9e..2759193976 100644
  import android.view.TextureView;
  import android.view.View;
  import android.widget.FrameLayout;
-@@ -15,6 +16,8 @@ import org.telegram.ui.ActionBar.Theme;
- import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
- import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundColorProvider;
- 
-+import tele.TeleConfig;
-+
- /** Common UI contract implemented by the legacy and Camera2 round-video views. */
- public abstract class InstantCameraViewBase extends FrameLayout {
- 
-@@ -57,6 +60,13 @@ public abstract class InstantCameraViewBase extends FrameLayout {
- 
-     /** Returns whether the Camera2 implementation is used: the local choice, else the server flag. */
-     public static boolean isCamera2Enabled(int account) {
-+        // Lens stops need the Camera2 round-video controller; only auto-select it when the user has
-+        // not explicitly chosen the legacy implementation.
-+        if (TeleConfig.ROUND_ZOOM.getValue()
-+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-+                && !SharedSettings.roundVideoCamera2Enabled.isSet()) {
-+            return true;
-+        }
-         return SharedSettings.roundVideoCamera2Enabled.isSet() ?
-             SharedSettings.roundVideoCamera2Enabled.get() :
-             !AppGlobalConfig.getInstance(account).roundVideoRecorderV2Disabled.get();
-@@ -123,6 +133,20 @@ public abstract class InstantCameraViewBase extends FrameLayout {
+@@ -132,6 +133,20 @@ public abstract class InstantCameraViewBase extends FrameLayout {
      /** Opens the camera UI and starts the selected implementation. */
      public abstract void showCamera(boolean fromPaused);
  
