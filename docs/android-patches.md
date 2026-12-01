@@ -651,3 +651,15 @@ Adds a `tele → interface → bottom bar` toggle (default off) that enables the
 |---|
 | [`0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch`](../patches/android/0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch) |
 
+<a id="a034"></a>
+
+## A034 — Separate Chats and News channel actions
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele → interface → bottom bar` toggle (default off) that offers a direct choice between Add to News and Add to Chats when joining a channel, and separates Move to News from direct Leave channel in the channel membership menu.
+
+| patch |
+|---|
+| [`0391-feat-separate-channel-chats-and-news-actions.patch`](../patches/android/0391-feat-separate-channel-chats-and-news-actions.patch) |
+
