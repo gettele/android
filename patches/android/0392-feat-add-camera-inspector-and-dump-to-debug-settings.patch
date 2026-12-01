@@ -1,0 +1,753 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Wed, 2 Dec 2026 02:12:40 +0300
+Subject: [PATCH] feat: add camera inspector and dump to debug settings
+
+---
+ .../round/RoundVideoCameraController.java     |   1 +
+ .../recorder/round/RoundVideoDiagnostics.java |   8 +-
+ .../main/java/tele/helpers/TeleCameraDump.kt  | 516 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   6 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   6 +
+ .../java/tele/ui/TeleCameraDumpActivity.kt    | 100 ++++
+ .../main/java/tele/ui/settings/TeleSearch.kt  |   3 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   6 +
+ 8 files changed, 644 insertions(+), 2 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleCameraDump.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleCameraDumpActivity.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
+index beba0a8458..cdca2a07df 100644
+--- a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
++++ b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
+@@ -1887,6 +1887,7 @@ final class RoundVideoCameraController {
+                         @NonNull TotalCaptureResult result
+                 ) {
+                     if (session != captureSession) return;
++                    tele.helpers.TeleCameraDump.recordCaptureResult(cameraId, result);
+                     verifyTorchResult(request, result);
+                     Long timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP);
+                     if (timestampNs == null || timestampNs <= captureFpsLastTimestampNs) return;
+diff --git a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoDiagnostics.java b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoDiagnostics.java
+index 281bfb71af..66e0a091e7 100644
+--- a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoDiagnostics.java
++++ b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoDiagnostics.java
+@@ -20,12 +20,16 @@ final class RoundVideoDiagnostics {
+     }
+ 
+     void log(@NonNull String message) {
+-        FileLog.d(prefix() + message);
++        String line = prefix() + message;
++        FileLog.d(line);
++        tele.helpers.TeleCameraDump.recordLog(line);
+     }
+ 
+     void error(@NonNull String message, @NonNull Throwable error) {
+-        FileLog.e(prefix() + message + ": " + error);
++        String line = prefix() + message + ": " + error;
++        FileLog.e(line);
+         FileLog.e(error);
++        tele.helpers.TeleCameraDump.recordLog(line);
+     }
+ 
+     @NonNull
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleCameraDump.kt b/TMessagesProj/src/main/java/tele/helpers/TeleCameraDump.kt
+new file mode 100644
+index 0000000000..f2f9a9dac9
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleCameraDump.kt
+@@ -0,0 +1,516 @@
++package tele.helpers
++
++import android.app.Activity
++import android.content.Context
++import android.content.Intent
++import android.graphics.SurfaceTexture
++import android.hardware.camera2.CameraCharacteristics
++import android.hardware.camera2.CameraManager
++import android.hardware.camera2.CameraMetadata
++import android.hardware.camera2.CaptureResult
++import android.hardware.camera2.TotalCaptureResult
++import android.os.Build
++import android.util.SizeF
++import androidx.core.content.FileProvider
++import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.BuildVars
++import org.telegram.messenger.FileLog
++import tele.TeleConfig
++import java.io.File
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++import java.util.TimeZone
++import kotlin.math.abs
++import kotlin.math.hypot
++
++object TeleCameraDump {
++    private const val DUMP_DIR = "tele_dumps"
++    private const val DUMP_FILE = "camera_dump.txt"
++    private const val MAX_EVENTS = 200
++
++    private val lock = Any()
++    private val events = ArrayDeque<String>(MAX_EVENTS)
++    private var lastCameraId: String? = null
++    private var lastPhysicalId: String? = null
++    private var lastAfMode: Int? = null
++    private var lastAfState: Int? = null
++    private var lastLensState: Int? = null
++    private var lastZoom: Float? = null
++    private var lastFocusDistance: Float? = null
++
++    @JvmStatic
++    fun recordLog(message: String) {
++        appendEvent(message)
++    }
++
++    @JvmStatic
++    fun recordCaptureResult(cameraId: String?, result: TotalCaptureResult) {
++        val physicalId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++            try {
++                result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
++            } catch (_: Throwable) {
++                null
++            }
++        } else {
++            null
++        }
++        val zoom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            try {
++                result.get(CaptureResult.CONTROL_ZOOM_RATIO)
++            } catch (_: Throwable) {
++                null
++            }
++        } else {
++            null
++        }
++        val afMode = result.get(CaptureResult.CONTROL_AF_MODE)
++        val afState = result.get(CaptureResult.CONTROL_AF_STATE)
++        val lensState = result.get(CaptureResult.LENS_STATE)
++        val focusDistance = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
++
++        val changed = synchronized(lock) {
++            val zoomDelta = if (zoom != null && lastZoom != null) abs(zoom - lastZoom!!) >= 0.05f else zoom != lastZoom
++            val focusDelta = if (focusDistance != null && lastFocusDistance != null) abs(focusDistance - lastFocusDistance!!) >= 0.5f else focusDistance != lastFocusDistance
++            val diff = cameraId != lastCameraId
++                || physicalId != lastPhysicalId
++                || afMode != lastAfMode
++                || afState != lastAfState
++                || lensState != lastLensState
++                || zoomDelta
++                || focusDelta
++            if (diff) {
++                lastCameraId = cameraId
++                lastPhysicalId = physicalId
++                lastAfMode = afMode
++                lastAfState = afState
++                lastLensState = lensState
++                lastZoom = zoom
++                lastFocusDistance = focusDistance
++            }
++            diff
++        }
++        if (!changed) return
++
++        val line = buildString {
++            append("capture cam=")
++            append(cameraId ?: "?")
++            if (physicalId != null) {
++                append(" phys=")
++                append(physicalId)
++            }
++            if (zoom != null) {
++                append(" zoom=")
++                append(String.format(Locale.US, "%.2fx", zoom))
++            }
++            append(" af=")
++            append(afModeName(afMode))
++            append("/")
++            append(afStateName(afState))
++            if (focusDistance != null) {
++                append(" focus=")
++                append(String.format(Locale.US, "%.2fD", focusDistance))
++            }
++            if (lensState != null) {
++                append(" lens=")
++                append(lensStateName(lensState))
++            }
++        }
++        appendEvent(line)
++    }
++
++    @JvmStatic
++    fun clearLog() {
++        synchronized(lock) {
++            events.clear()
++            lastCameraId = null
++            lastPhysicalId = null
++            lastAfMode = null
++            lastAfState = null
++            lastLensState = null
++            lastZoom = null
++            lastFocusDistance = null
++        }
++    }
++
++    @JvmStatic
++    fun summary(context: Context = ApplicationLoader.applicationContext): String {
++        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return "—"
++        val count = try {
++            manager.cameraIdList.size
++        } catch (_: Throwable) {
++            return "—"
++        }
++        return "$count"
++    }
++
++    @JvmStatic
++    fun buildDump(context: Context = ApplicationLoader.applicationContext): String {
++        val sb = StringBuilder(8192)
++        val utc = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
++            timeZone = TimeZone.getTimeZone("UTC")
++        }
++        sb.append("=== tele camera dump ===\n")
++        sb.append("time: ").append(utc.format(Date())).append('\n')
++        sb.append("device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
++            .append(" (brand=").append(Build.BRAND)
++            .append(", device=").append(Build.DEVICE)
++            .append(", hardware=").append(Build.HARDWARE).append(")\n")
++        sb.append("android: ").append(Build.VERSION.RELEASE)
++            .append(" (sdk=").append(Build.VERSION.SDK_INT)
++            .append(", abis=").append(Build.SUPPORTED_ABIS.joinToString(",")).append(")\n")
++        sb.append("app: ").append(BuildVars.BUILD_VERSION_STRING).append('\n')
++        sb.append("round_toggles: manual_start=").append(TeleConfig.MANUAL_ROUND_START.value)
++            .append(", round_zoom=").append(TeleConfig.ROUND_ZOOM.value)
++            .append(", keep_pinch_zoom=").append(TeleConfig.KEEP_ROUND_PINCH_ZOOM.value).append('\n')
++
++        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
++        if (manager == null) {
++            sb.append("\nCameraManager unavailable\n")
++            appendRecentLog(sb)
++            return sb.toString()
++        }
++
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            sb.append("\n=== concurrent camera sets ===\n")
++            try {
++                val sets = manager.concurrentCameraIds
++                if (sets.isEmpty()) {
++                    sb.append("(none)\n")
++                } else {
++                    for (set in sets) {
++                        sb.append("  ").append(set.sorted().joinToString(" + ")).append('\n')
++                    }
++                }
++            } catch (t: Throwable) {
++                sb.append("error: ").append(t).append('\n')
++            }
++        }
++
++        val ids = try {
++            manager.cameraIdList
++        } catch (t: Throwable) {
++            sb.append("\ncameraIdList error: ").append(t).append('\n')
++            appendRecentLog(sb)
++            return sb.toString()
++        }
++
++        sb.append("\n=== RoundZoomLenses / RoundZoomPolicy ===\n")
++        sb.append("cameraIdList: ").append(ids.joinToString(", ")).append('\n')
++        sb.append("bestRearCameraId(null): ").append(RoundZoomLenses.bestRearCameraId(null)).append('\n')
++        for (id in ids) {
++            try {
++                val ch = manager.getCameraCharacteristics(id)
++                if (ch.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
++                val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++                    ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
++                } else {
++                    null
++                }
++                val minZ = zoomRange?.lower ?: 1f
++                val maxZ = zoomRange?.upper
++                    ?: ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
++                    ?: 1f
++                val coverage = RoundZoomLenses.lensCoverage(id)
++                val routes = RoundZoomLenses.routesFor(id, maxZ, minZ)
++                val stops = RoundZoomLenses.rearLensStops(id, maxZ, minZ)
++                val policy = RoundZoomPolicy.select(false, minZ, maxZ, stops)
++                sb.append("  rear id=").append(id)
++                    .append(" coverage=").append(coverage)
++                    .append(" hwRange=").append(fmtFloat(minZ)).append("..").append(fmtFloat(maxZ))
++                    .append(" routes=[").append(routes.joinToString(", ") { "${fmtFloat(it.ratio)}x(phys=${it.physicalId ?: "?"})" }).append(']')
++                    .append(" policyRange=").append(fmtFloat(policy.minimum)).append("..").append(fmtFloat(policy.maximum))
++                    .append(" policyStops=[").append(policy.stops.joinToString(", ") { "${fmtFloat(it)}x" }).append("]\n")
++            } catch (t: Throwable) {
++                sb.append("  rear id=").append(id).append(" error=").append(t).append('\n')
++            }
++        }
++
++        sb.append("\n=== Camera2 cameras (").append(ids.size).append(") ===\n")
++        for (id in ids) {
++            sb.append("\n--- camera ").append(id).append(" ---\n")
++            try {
++                val ch = manager.getCameraCharacteristics(id)
++                dumpCharacteristics(sb, ch, indent = "  ", includeSizes = true)
++
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++                    val physicalIds = ch.physicalCameraIds
++                    sb.append("  physicalCameraIds: ")
++                        .append(if (physicalIds.isEmpty()) "(none)" else physicalIds.sorted().joinToString(", "))
++                        .append('\n')
++                    val refEq = referenceEquivalentFocus(manager, ch)
++                    for (physId in physicalIds.sorted()) {
++                        sb.append("  [physical ").append(physId).append("]\n")
++                        try {
++                            val pch = manager.getCameraCharacteristics(physId)
++                            dumpCharacteristics(sb, pch, indent = "    ", includeSizes = false)
++                            val eq = equivalentFocus(pch)
++                            if (eq != null && refEq != null && refEq > 0f) {
++                                sb.append("    computedRatioVsRef: ")
++                                    .append(String.format(Locale.US, "%.3fx", eq / refEq))
++                                    .append('\n')
++                            }
++                        } catch (t: Throwable) {
++                            sb.append("    error: ").append(t).append('\n')
++                        }
++                    }
++                }
++            } catch (t: Throwable) {
++                sb.append("  error: ").append(t).append('\n')
++            }
++        }
++
++        appendRecentLog(sb)
++        return sb.toString()
++    }
++
++    @JvmStatic
++    fun shareDump(activity: Activity) {
++        try {
++            val dir = File(activity.filesDir, DUMP_DIR).apply { mkdirs() }
++            val file = File(dir, DUMP_FILE)
++            file.writeText(buildDump(activity))
++            val uri = FileProvider.getUriForFile(activity, ApplicationLoader.getApplicationId() + ".provider", file)
++            val intent = Intent(Intent.ACTION_SEND).apply {
++                type = "text/plain"
++                putExtra(Intent.EXTRA_STREAM, uri)
++                putExtra(Intent.EXTRA_SUBJECT, "tele camera dump")
++                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            }
++            activity.startActivity(Intent.createChooser(intent, "Camera dump"))
++        } catch (e: Throwable) {
++            FileLog.e(e)
++        }
++    }
++
++    private fun dumpCharacteristics(
++        sb: StringBuilder,
++        ch: CameraCharacteristics,
++        indent: String,
++        includeSizes: Boolean
++    ) {
++        sb.append(indent).append("facing: ").append(facingName(ch.get(CameraCharacteristics.LENS_FACING))).append('\n')
++        sb.append(indent).append("hardwareLevel: ").append(hardwareLevelName(ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL))).append('\n')
++        val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
++        sb.append(indent).append("capabilities: ")
++            .append(caps?.joinToString(", ") { capabilityName(it) } ?: "(none)")
++            .append('\n')
++        sb.append(indent).append("flash: ").append(ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))
++            .append(", orientation: ").append(ch.get(CameraCharacteristics.SENSOR_ORIENTATION))
++            .append(", timestamp: ").append(timestampSourceName(ch.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)))
++            .append('\n')
++
++        val zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
++        } else {
++            null
++        }
++        val maxDigital = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
++        sb.append(indent).append("zoomRatioRange: ").append(zoomRange ?: "(none)")
++            .append(", maxDigitalZoom: ").append(maxDigital?.let(::fmtFloat) ?: "(none)")
++            .append('\n')
++
++        val focals = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
++        val apertures = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
++        sb.append(indent).append("focalLengths: ")
++            .append(focals?.joinToString(", ") { "${fmtFloat(it)}mm" } ?: "(none)")
++            .append(", apertures: ")
++            .append(apertures?.joinToString(", ") { "f/${fmtFloat(it)}" } ?: "(none)")
++            .append('\n')
++
++        val minFocus = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
++        val hyperfocal = ch.get(CameraCharacteristics.LENS_INFO_HYPERFOCAL_DISTANCE)
++        val focusCal = ch.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
++        sb.append(indent).append("focus: minDist=").append(formatDiopters(minFocus))
++            .append(", hyperfocal=").append(formatDiopters(hyperfocal))
++            .append(", calibration=").append(focusCalibrationName(focusCal))
++            .append('\n')
++
++        val sensorSize = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
++        val activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
++        sb.append(indent).append("sensor: physical=").append(sensorSize ?: "(none)")
++            .append(", activeArray=").append(activeArray?.let { "${it.width()}x${it.height()}" } ?: "(none)")
++            .append('\n')
++
++        val afModes = ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
++        sb.append(indent).append("afModes: ")
++            .append(afModes?.joinToString(", ") { afModeName(it) } ?: "(none)")
++            .append('\n')
++
++        val aeModes = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)
++        val fpsRanges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
++        sb.append(indent).append("aeModes: ")
++            .append(aeModes?.joinToString(", ") { aeModeName(it) } ?: "(none)")
++            .append('\n')
++        sb.append(indent).append("fpsRanges: ")
++            .append(fpsRanges?.joinToString(", ") { "${it.lower}-${it.upper}" } ?: "(none)")
++            .append('\n')
++
++        val vStab = ch.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
++        val oStab = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
++        sb.append(indent).append("stabilization: video=")
++            .append(vStab?.joinToString(",") ?: "(none)")
++            .append(", optical=")
++            .append(oStab?.joinToString(",") ?: "(none)")
++            .append('\n')
++
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++            val sync = ch.get(CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE)
++            if (sync != null) {
++                sb.append(indent).append("sensorSyncType: ").append(sync).append('\n')
++            }
++        }
++
++        if (includeSizes) {
++            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
++            val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
++            if (sizes != null && sizes.isNotEmpty()) {
++                val sorted = sizes.sortedByDescending { it.width * it.height }
++                val preview = sorted.take(8).joinToString(", ") { "${it.width}x${it.height}" }
++                sb.append(indent).append("surfaceTextureSizes(").append(sizes.size).append("): ")
++                    .append(preview)
++                if (sizes.size > 8) sb.append(", ...")
++                sb.append('\n')
++            }
++        }
++    }
++
++    private fun appendRecentLog(sb: StringBuilder) {
++        val copy = synchronized(lock) { events.toList() }
++        sb.append("\n=== recent RoundVideo log (").append(copy.size).append(") ===\n")
++        if (copy.isEmpty()) {
++            sb.append("(empty — open a round video, zoom/test focus, then reopen this screen)\n")
++        } else {
++            for (line in copy) {
++                sb.append(line).append('\n')
++            }
++        }
++    }
++
++    private fun appendEvent(message: String) {
++        val time = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
++        synchronized(lock) {
++            if (events.size >= MAX_EVENTS) events.removeFirst()
++            events.addLast("[$time] $message")
++        }
++    }
++
++    private fun equivalentFocus(ch: CameraCharacteristics): Float? {
++        val sensor: SizeF = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: return null
++        val focal = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
++        if (sensor.width <= 0f || sensor.height <= 0f || focal <= 0f) return null
++        val diagonal = hypot(sensor.width, sensor.height)
++        return if (diagonal > 0f) focal / diagonal else null
++    }
++
++    private fun referenceEquivalentFocus(manager: CameraManager, ch: CameraCharacteristics): Float? {
++        val physicalIds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ch.physicalCameraIds else emptySet()
++        var best: Pair<Float, Float>? = null
++        for (physId in physicalIds) {
++            try {
++                val pch = manager.getCameraCharacteristics(physId)
++                val sensor = pch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE) ?: continue
++                val focal = pch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: continue
++                if (sensor.width <= 0f || sensor.height <= 0f || focal <= 0f) continue
++                val diagonal = hypot(sensor.width, sensor.height)
++                if (diagonal > 0f && (best == null || diagonal > best.second)) {
++                    best = (focal / diagonal) to diagonal
++                }
++            } catch (_: Throwable) {
++            }
++        }
++        return best?.first ?: equivalentFocus(ch)
++    }
++
++    private fun fmtFloat(value: Float): String = String.format(Locale.US, "%.2f", value)
++
++    private fun formatDiopters(diopters: Float?): String {
++        if (diopters == null) return "(none)"
++        if (diopters <= 0f) return "0.00D (fixed/inf)"
++        val cm = 100f / diopters
++        return String.format(Locale.US, "%.2fD (~%.0fcm)", diopters, cm)
++    }
++
++    private fun facingName(facing: Int?): String = when (facing) {
++        CameraCharacteristics.LENS_FACING_BACK -> "BACK"
++        CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
++        CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
++        else -> "UNKNOWN($facing)"
++    }
++
++    private fun hardwareLevelName(level: Int?): String = when (level) {
++        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
++        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
++        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
++        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
++        CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> "EXTERNAL"
++        else -> "UNKNOWN($level)"
++    }
++
++    private fun timestampSourceName(source: Int?): String = when (source) {
++        CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "REALTIME"
++        CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN -> "UNKNOWN"
++        else -> "OTHER($source)"
++    }
++
++    private fun focusCalibrationName(cal: Int?): String = when (cal) {
++        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED -> "UNCALIBRATED"
++        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "APPROXIMATE"
++        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> "CALIBRATED"
++        else -> "UNKNOWN($cal)"
++    }
++
++    private fun capabilityName(cap: Int): String = when (cap) {
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE -> "BACKWARD_COMPATIBLE"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR -> "MANUAL_SENSOR"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING -> "MANUAL_POST_PROCESSING"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW -> "RAW"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING -> "PRIVATE_REPROCESSING"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS -> "READ_SENSOR_SETTINGS"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE -> "BURST_CAPTURE"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING -> "YUV_REPROCESSING"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT -> "DEPTH_OUTPUT"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO -> "HIGH_SPEED_VIDEO"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MOTION_TRACKING -> "MOTION_TRACKING"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA -> "LOGICAL_MULTI_CAMERA"
++        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME -> "MONOCHROME"
++        else -> "CAP($cap)"
++    }
++
++    private fun afModeName(mode: Int?): String = when (mode) {
++        CameraMetadata.CONTROL_AF_MODE_OFF -> "OFF"
++        CameraMetadata.CONTROL_AF_MODE_AUTO -> "AUTO"
++        CameraMetadata.CONTROL_AF_MODE_MACRO -> "MACRO"
++        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO -> "CONTINUOUS_VIDEO"
++        CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE -> "CONTINUOUS_PICTURE"
++        CameraMetadata.CONTROL_AF_MODE_EDOF -> "EDOF"
++        else -> "AF($mode)"
++    }
++
++    private fun afStateName(state: Int?): String = when (state) {
++        CaptureResult.CONTROL_AF_STATE_INACTIVE -> "INACTIVE"
++        CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN -> "PASSIVE_SCAN"
++        CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED -> "PASSIVE_FOCUSED"
++        CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN -> "ACTIVE_SCAN"
++        CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED -> "FOCUSED_LOCKED"
++        CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> "NOT_FOCUSED_LOCKED"
++        CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED -> "PASSIVE_UNFOCUSED"
++        else -> "STATE($state)"
++    }
++
++    private fun lensStateName(state: Int?): String = when (state) {
++        CaptureResult.LENS_STATE_STATIONARY -> "STATIONARY"
++        CaptureResult.LENS_STATE_MOVING -> "MOVING"
++        else -> "LENS($state)"
++    }
++
++    private fun aeModeName(mode: Int): String = when (mode) {
++        CameraMetadata.CONTROL_AE_MODE_OFF -> "OFF"
++        CameraMetadata.CONTROL_AE_MODE_ON -> "ON"
++        CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH -> "ON_AUTO_FLASH"
++        CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH -> "ON_ALWAYS_FLASH"
++        CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE -> "ON_AUTO_FLASH_REDEYE"
++        CameraMetadata.CONTROL_AE_MODE_ON_EXTERNAL_FLASH -> "ON_EXTERNAL_FLASH"
++        else -> "AE($mode)"
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index b535091a30..8c4de6cecc 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1022,6 +1022,12 @@ object TeleTextRu {
+         "Replies to older messages skip the queue." to "Ответы на старые сообщения проходят очередь без ожидания.",
+         "Report crashes without a dump" to "Отправлять отчёты о сбоях без дампа",
+         "Report freezes" to "Сообщать о зависаниях",
++        "camera" to "камера",
++        "Camera" to "Камера",
++        "Camera inspector" to "Инспектор камер",
++        "Share camera dump" to "Поделиться дампом камер",
++        "Camera dump copied" to "Дамп камер скопирован",
++        "Reading cameras…" to "Чтение камер…",
+         "Restrict in message and userpic menus" to "Ограничивать в меню сообщений и аватаров",
+         "Retry all failed messages" to "Повторять все неудачные сообщения",
+         "Retry loading gift collections" to "Повторять загрузку коллекций подарков",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index d2ae1cd2ca..b468ba48aa 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1022,6 +1022,12 @@ object TeleTextUk {
+         "Replies to older messages skip the queue." to "Відповіді на старіші повідомлення обходять чергу.",
+         "Report crashes without a dump" to "Повідомляти про збої без дампа",
+         "Report freezes" to "Повідомляти про зависання",
++        "camera" to "камера",
++        "Camera" to "Камера",
++        "Camera inspector" to "Інспектор камер",
++        "Share camera dump" to "Поділитися дампом камер",
++        "Camera dump copied" to "Дамп камер скопійовано",
++        "Reading cameras…" to "Читання камер…",
+         "Restrict in message and userpic menus" to "Обмежувати в меню повідомлень і аватарів",
+         "Retry all failed messages" to "Повторити всі невдалі повідомлення",
+         "Retry loading gift collections" to "Повторювати завантаження колекцій подарунків",
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleCameraDumpActivity.kt b/TMessagesProj/src/main/java/tele/ui/TeleCameraDumpActivity.kt
+new file mode 100644
+index 0000000000..20b302d26b
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/TeleCameraDumpActivity.kt
+@@ -0,0 +1,100 @@
++package tele.ui
++
++import android.content.Context
++import android.graphics.Typeface
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.FrameLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.R
++import org.telegram.messenger.Utilities
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.LayoutHelper
++import tele.helpers.TeleCameraDump
++import tele.helpers.TeleLowercase
++
++class TeleCameraDumpActivity : TeleBaseFragment() {
++
++    private var dumpView: TextView? = null
++    private var currentDump: String = ""
++
++    override fun createView(context: Context): View {
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setAllowOverlayTitle(true)
++        actionBar.setTitle(TeleLowercase.lc("Camera inspector"))
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                when (id) {
++                    -1 -> finishFragment()
++                    1 -> copyDump()
++                    2 -> parentActivity?.let { TeleCameraDump.shareDump(it) }
++                    3 -> {
++                        TeleCameraDump.clearLog()
++                        loadDump()
++                    }
++                }
++            }
++        })
++        val menu = actionBar.createMenu()
++        menu.addItem(1, R.drawable.msg_copy)
++        menu.addItem(2, R.drawable.msg_share)
++        menu.addItem(3, R.drawable.msg_delete)
++
++        val root = FrameLayout(context)
++        root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider))
++        val scroll = ScrollView(context)
++        scroll.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider))
++        scroll.isFillViewport = true
++
++        val text = TextView(context).apply {
++            typeface = Typeface.MONOSPACE
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f)
++            setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider))
++            setTextIsSelectable(true)
++            setPadding(
++                AndroidUtilities.dp(12f),
++                AndroidUtilities.dp(8f),
++                AndroidUtilities.dp(12f),
++                AndroidUtilities.dp(16f)
++            )
++            setLineSpacing(AndroidUtilities.dp(2f).toFloat(), 1f)
++            this.text = TeleLowercase.lc("Reading cameras…")
++        }
++        scroll.addView(text, LayoutHelper.createScroll(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP))
++        dumpView = text
++
++        root.addView(scroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++        installGlass(root, scroll)
++        fragmentView = root
++        loadDump()
++        return root
++    }
++
++    override fun onResume() {
++        super.onResume()
++        loadDump()
++    }
++
++    private fun loadDump() {
++        val ctx = parentActivity?.applicationContext ?: return
++        Utilities.globalQueue.postRunnable {
++            val text = TeleCameraDump.buildDump(ctx)
++            AndroidUtilities.runOnUIThread {
++                currentDump = text
++                dumpView?.text = text
++                refreshGlass()
++            }
++        }
++    }
++
++    private fun copyDump() {
++        if (currentDump.isEmpty()) return
++        AndroidUtilities.addToClipboard(currentDump)
++        BulletinFactory.of(this).createCopyBulletin(TeleLowercase.lc("Camera dump copied")).show()
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+index 70eca0d974..a772b679c8 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+@@ -468,6 +468,9 @@ object TeleSearch {
+             section(1533, "Report freezes", "debug", TeleSettingsActivity.MODE_DEBUG, "Report freezes"),
+             section(1534, "Freeze watchdog", "debug", TeleSettingsActivity.MODE_DEBUG, "Report freezes"),
+             section(1535, "TL schema", "debug", TeleSettingsActivity.MODE_DEBUG, "MTProto console"),
++            section(1536, "Camera inspector", "debug", TeleSettingsActivity.MODE_DEBUG, "Camera inspector"),
++            section(1537, "Camera dump", "debug", TeleSettingsActivity.MODE_DEBUG, "Share camera dump"),
++            section(1538, "Share camera dump", "debug", TeleSettingsActivity.MODE_DEBUG, "Share camera dump"),
+             screen(1536, "Open the MTProto log") { tele.ui.TeleMtpActivity() },
+             screen(1537, "Open the MTProto console") { tele.ui.TeleMtpConsoleActivity() },
+             section(1400, "Notify when people come online", "notifications", TeleSettingsActivity.MODE_NOTIFICATIONS),
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 137183b0cb..bc437c6164 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -946,6 +946,8 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                     tele.helpers.TeleMtpHistory.clear(UserConfig.selectedAccount)
+                     refresh()
+                 }
++                "camera_dump" -> presentFragment(tele.ui.TeleCameraDumpActivity())
++                "camera_dump_share" -> (parentActivity ?: return).let { tele.helpers.TeleCameraDump.shareDump(it) }
+                 MODE_UPDATE_ACTION -> if (tele.helpers.TeleUpdater.isReady()) tele.helpers.TeleUpdater.install(parentActivity) else tele.helpers.TeleUpdater.checkNow()
+                 "gift_grid" -> presentFragment(TeleGiftGridActivity())
+                 "gift_studio" -> presentFragment(
+@@ -2190,6 +2192,10 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "crash reports"),
+                 toggle("Report crashes without a dump", TeleConfig.DIAG_NO_DUMP),
+                 toggle("Report freezes", TeleConfig.DIAG_FREEZE),
++                Row(TYPE_SHADOW),
++                Row(TYPE_HEADER, "camera"),
++                Row(TYPE_LINK, title = "Camera inspector", mode = "camera_dump", id = "tele-camera-dump", value = tele.helpers.TeleCameraDump.summary()),
++                Row(TYPE_LINK, title = "Share camera dump", mode = "camera_dump_share", id = "tele-camera-dump-share"),
+                 Row(TYPE_SHADOW)
+             )
+             MODE_BACKUP -> listOf(
