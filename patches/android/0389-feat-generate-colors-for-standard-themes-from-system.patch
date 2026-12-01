@@ -1,0 +1,1911 @@
+From 49ef6b543a347d3a8fee72c276b77b25893f1f8c Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Tue, 1 Dec 2026 04:32:17 +0300
+Subject: [PATCH] feat: generate colors for standard themes from system or
+ image
+
+---
+ .../java/org/telegram/ui/ActionBar/Theme.java |   1 +
+ .../telegram/ui/DefaultThemesPreviewCell.java |  72 +-
+ .../java/org/telegram/ui/ThemeActivity.java   |  21 +-
+ .../src/main/java/tele/TeleConfig.kt          |   2 +
+ .../main/java/tele/helpers/MaterialPalette.kt |  50 +-
+ .../java/tele/helpers/StockThemeColors.kt     | 610 +++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  20 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  20 +
+ .../java/tele/ui/TeleStockThemeColorsSheet.kt | 855 ++++++++++++++++++
+ .../main/java/tele/ui/settings/TeleSearch.kt  |   4 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   2 +
+ 11 files changed, 1647 insertions(+), 10 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/StockThemeColors.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
+index 18548aa211..422be204d9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
+@@ -930,6 +930,7 @@ public class Theme {
+             }
+             applyCalculatedTableColors(currentColorsNoAccent, currentColors, isDarkTheme);
+             applyCalculatedArticleCodeColors(currentColorsNoAccent, currentColors, isDarkTheme);
++            tele.helpers.StockThemeColors.adjustOnAccentContrast(currentColors, accentColor);
+ 
+             return !isMyMessagesGradientColorsNear;
+         }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DefaultThemesPreviewCell.java b/TMessagesProj/src/main/java/org/telegram/ui/DefaultThemesPreviewCell.java
+index fdc2993346..5f4bf578ae 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/DefaultThemesPreviewCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/DefaultThemesPreviewCell.java
+@@ -88,7 +88,7 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+             ChatThemeBottomSheet.ChatThemeItem chatTheme = adapter.items.get(position);
+             Theme.ThemeInfo info = chatTheme.chatTheme.getThemeInfo(themeIndex);
+             int accentId = -1;
+-            if (chatTheme.chatTheme.getEmoticonOrSlug().equals("\uD83C\uDFE0") || chatTheme.chatTheme.getEmoticonOrSlug().equals("\uD83C\uDFA8")) {
++            if (chatTheme.chatTheme.getEmoticonOrSlug().equals("\uD83C\uDFE0") || chatTheme.chatTheme.getEmoticonOrSlug().equals("\uD83C\uDFA8") || tele.helpers.StockThemeColors.isGeneratedItem(chatTheme)) {
+                 accentId = chatTheme.chatTheme.getAccentId(themeIndex);
+             }
+             if (info == null) {
+@@ -138,6 +138,35 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+                 Theme.turnOffAutoNight(parentFragment);
+             }
+         });
++        recyclerView.setOnItemLongClickListener((view, position) -> {
++            if (position < 0 || position >= adapter.items.size()) {
++                return false;
++            }
++            ChatThemeBottomSheet.ChatThemeItem chatTheme = adapter.items.get(position);
++            if (!tele.helpers.StockThemeColors.isGeneratedItem(chatTheme)) {
++                return false;
++            }
++            Theme.ThemeInfo info = chatTheme.chatTheme.getThemeInfo(themeIndex);
++            int accentId = chatTheme.chatTheme.getAccentId(themeIndex);
++            CharSequence[] actions = new CharSequence[]{
++                tele.helpers.TeleLowercase.lc("Edit"),
++                tele.helpers.TeleLowercase.lc("Remove")
++            };
++            new org.telegram.ui.ActionBar.AlertDialog.Builder(getContext())
++                .setTitle(tele.helpers.TeleLowercase.lc("Generated theme"))
++                .setItems(actions, (d, which) -> {
++                    if (which == 0) {
++                        tele.ui.TeleStockThemeColorsSheet.edit(parentFragment, info, accentId);
++                    } else if (which == 1) {
++                        if (tele.helpers.StockThemeColors.removeSaved(info, accentId)) {
++                            tele_syncGeneratedThemes();
++                            updateSelectedPosition();
++                        }
++                    }
++                })
++                .show();
++            return true;
++        });
+ 
+         progressView = new FlickerLoadingView(getContext(), null);
+         progressView.setViewType(FlickerLoadingView.CHAT_THEMES_TYPE);
+@@ -264,6 +293,7 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+                 ChatThemeBottomSheet.ChatThemeItem item = new ChatThemeBottomSheet.ChatThemeItem(chatTheme);
+                 item.themeIndex = !Theme.isCurrentThemeDay() ? 2 : 0;
+                 themes.add(item);
++                themes.addAll(tele.helpers.StockThemeColors.previewItems(parentFragment.getCurrentAccount(), !Theme.isCurrentThemeDay()));
+             }
+ 
+             adapter.setItems(themes);
+@@ -313,10 +343,14 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+     // the app theme the previews were last switched for (see updateColors)
+     private Theme.ThemeInfo previewsTheme;
+     private boolean previewsDay;
++    private int previewsAccentId = -1;
++    private int tele_generatedVersion = -1;
+ 
+     public void updateDayNightMode() {
+         previewsTheme = Theme.getActiveTheme();
+         previewsDay = Theme.isCurrentThemeDay();
++        previewsAccentId = previewsTheme != null ? previewsTheme.currentAccentId : -1;
++        tele_generatedVersion = tele.helpers.StockThemeColors.version();
+         if (currentType == ThemeActivity.THEME_TYPE_BASIC || currentType == TYPE_CUSTOM_LIST) {
+             themeIndex = !Theme.isCurrentThemeDay() ? 2 : 0;
+         } else {
+@@ -339,6 +373,7 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+ 
+         }
+         if (adapter.items != null) {
++            tele_syncGeneratedThemes();
+             for (int i = 0; i < adapter.items.size(); i++) {
+                 adapter.items.get(i).themeIndex = themeIndex;
+             }
+@@ -347,11 +382,27 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+         updateSelectedPosition();
+     }
+ 
++    private void tele_syncGeneratedThemes() {
++        if (currentType != ThemeActivity.THEME_TYPE_BASIC || adapter == null || adapter.items == null) {
++            return;
++        }
++        ArrayList<ChatThemeBottomSheet.ChatThemeItem> items = new ArrayList<>();
++        for (int i = 0; i < adapter.items.size(); i++) {
++            ChatThemeBottomSheet.ChatThemeItem item = adapter.items.get(i);
++            if (!tele.helpers.StockThemeColors.isGeneratedItem(item)) {
++                items.add(item);
++            }
++        }
++        items.addAll(tele.helpers.StockThemeColors.previewItems(parentFragment.getCurrentAccount(), !Theme.isCurrentThemeDay()));
++        adapter.setItems(items);
++    }
++
+     private void updateSelectedPosition() {
+         if (adapter.items == null) {
+             return;
+         }
+         selectedPosition = -1;
++        int customPosition = -1;
+         for (int i = 0; i < adapter.items.size(); i++) {
+             TLRPC.TL_theme theme = adapter.items.get(i).chatTheme.getTlTheme(themeIndex);
+             Theme.ThemeInfo themeInfo = adapter.items.get(i).chatTheme.getThemeInfo(themeIndex);
+@@ -373,11 +424,18 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+             } else if (themeInfo != null) {
+                 String key = themeInfo.getKey();
+                 if (Theme.getActiveTheme().name.equals(key) && adapter.items.get(i).chatTheme.getAccentId(themeIndex) == Theme.getActiveTheme().currentAccentId) {
+-                    selectedPosition = i;
+-                    break;
++                    if ("\uD83C\uDFA8".equals(adapter.items.get(i).chatTheme.getEmoticonOrSlug())) {
++                        customPosition = i;
++                    } else {
++                        selectedPosition = i;
++                        break;
++                    }
+                 }
+             }
+         }
++        if (selectedPosition == -1 && customPosition != -1) {
++            selectedPosition = customPosition;
++        }
+         if (selectedPosition == -1 && currentType != ThemeActivity.THEME_TYPE_THEMES_BROWSER) {
+             selectedPosition = adapter.items.size() - 1;
+         }
+@@ -423,9 +481,15 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
+     /** also called on every theme update (Theme.Colorable) */
+     @Override
+     public void updateColors() {
+-        if (adapter != null && previewsTheme != null && (previewsTheme != Theme.getActiveTheme() || previewsDay != Theme.isCurrentThemeDay())) {
++        Theme.ThemeInfo activeTheme = Theme.getActiveTheme();
++        int activeAccentId = activeTheme != null ? activeTheme.currentAccentId : -1;
++        boolean generatedChanged = currentType == ThemeActivity.THEME_TYPE_BASIC && tele_generatedVersion != tele.helpers.StockThemeColors.version();
++        if (adapter != null && previewsTheme != null && (previewsTheme != activeTheme || previewsDay != Theme.isCurrentThemeDay() || previewsAccentId != activeAccentId || generatedChanged)) {
+             // switched by anything but this cell's own button (other switches, automatic night mode): previews follow
+             updateDayNightMode();
++            if (generatedChanged && selectedPosition >= 0 && layoutManager != null) {
++                layoutManager.scrollToPositionWithOffset(selectedPosition, AndroidUtilities.dp(16));
++            }
+             if (dayNightCell != null && darkThemeDrawable != null) {
+                 if (!darkThemeDrawable.isRunning()) {
+                     darkThemeDrawable.setCurrentFrame(Theme.isCurrentThemeDay() ? 0 : darkThemeDrawable.getFramesCount() - 1);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+index fac6edcf27..53375254f2 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ThemeActivity.java
+@@ -176,6 +176,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+     private int settings2Row;
+     @Keep
+     private int changeUserColor;
++    private int tele_generateColorsRow;
+ 
+     private int contactsReimportRow;
+     private int contactsSortRow;
+@@ -691,6 +692,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+         textSizeRow = -1;
+         backgroundRow = -1;
+         changeUserColor = -1;
++        tele_generateColorsRow = -1;
+         settingsRow = -1;
+         directShareRow = -1;
+         sensitiveContentRow = -1;
+@@ -770,6 +772,9 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+             textSizeRow = rowCount++;
+             backgroundRow = rowCount++;
+             changeUserColor = rowCount++;
++            if (tele.TeleConfig.STOCK_THEME_COLORS.getValue()) {
++                tele_generateColorsRow = rowCount++;
++            }
+             newThemeInfoRow = rowCount++;
+             themeHeaderRow = rowCount++;
+ 
+@@ -966,6 +971,14 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+         return super.onFragmentCreate();
+     }
+ 
++    @Override
++    public void onActivityResultFragment(int requestCode, int resultCode, Intent data) {
++        if (tele.ui.TeleStockThemeColorsSheet.onActivityResult(this, requestCode, resultCode, data)) {
++            return;
++        }
++        super.onActivityResultFragment(requestCode, resultCode, data);
++    }
++
+     @Override
+     public void onFragmentDestroy() {
+         super.onFragmentDestroy();
+@@ -1242,6 +1255,8 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                 presentFragment(new WallpapersListActivity(WallpapersListActivity.TYPE_ALL));
+             } else if (position == changeUserColor) {
+                 presentFragment(new PeerColorActivity(0).setOnApplied(this));
++            } else if (position == tele_generateColorsRow) {
++                tele.ui.TeleStockThemeColorsSheet.show(this);
+             } else if (position == sendByEnterRow) {
+                 SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+                 boolean send = preferences.getBoolean("send_by_enter", false);
+@@ -2798,6 +2813,10 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                         cell.setSubtitle(null);
+                         cell.setColors(Theme.key_windowBackgroundWhiteBlueText4, Theme.key_windowBackgroundWhiteBlueText4);
+                         cell.setTextAndIcon(getString(R.string.ChangeChatBackground), R.drawable.msg_background, changeUserColor >= 0);
++                    } else if (position == tele_generateColorsRow) {
++                        cell.setSubtitle(null);
++                        cell.setColors(Theme.key_windowBackgroundWhiteBlueText4, Theme.key_windowBackgroundWhiteBlueText4);
++                        cell.setTextAndIcon(tele.helpers.TeleLowercase.lc("Generate theme colors"), R.drawable.msg_colors, false);
+                     } else if (position == editThemeRow) {
+                         cell.setSubtitle(null);
+                         cell.setColors(Theme.key_windowBackgroundWhiteBlueText4, Theme.key_windowBackgroundWhiteBlueText4);
+@@ -2900,7 +2919,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
+                 return TYPE_THEME_ACCENT_LIST;
+             } else if (position == bubbleRadiusRow) {
+                 return TYPE_BUBBLE_RADIUS;
+-            } else if (position == backgroundRow || position == editThemeRow || position == createNewThemeRow ||
++            } else if (position == backgroundRow || position == tele_generateColorsRow || position == editThemeRow || position == createNewThemeRow ||
+                         position == liteModeRow || position == stickersRow || position == speechRow) {
+                 return TYPE_TEXT_PREFERENCE;
+             } else if (position == swipeGestureRow) {
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index 48caf90ac9..131fdda795 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -613,6 +613,8 @@ object TeleConfig {
+     val LOCAL_SPEECH_TO_TEXT = BoolItem("local_speech_to_text", false)
+     @JvmField
+     val FLOATING_DATE_CALENDAR = BoolItem("floating_date_calendar", false)
++    @JvmField
++    val STOCK_THEME_COLORS = BoolItem("stock_theme_colors", false)
+ 
+     private var prefs: SharedPreferences? = null
+ 
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt b/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
+index b30dbc94a6..bca188d289 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
+@@ -287,19 +287,59 @@ object MaterialPalette {
+         else -> color
+     }
+ 
+-    private fun seedOf(bitmap: Bitmap): Int? {
++    @JvmStatic
++    fun systemSeeds(): List<Int> {
++        if (Build.VERSION.SDK_INT < 31) return emptyList()
++        val out = ArrayList<Int>(4)
++        for (token in arrayOf("a1_500", "a3_500", "a2_500", "a1_600")) {
++            val c = systemColor(token) ?: continue
++            val opaque = c or 0xFF000000.toInt()
++            if (opaque !in out) out.add(opaque)
++        }
++        return out
++    }
++
++    @JvmStatic
++    fun extractSeeds(context: Context, uri: Uri, maxCount: Int = 4): List<Int> {
++        val resolver = context.contentResolver
++        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++        runCatching {
++            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++        }
++        val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
++        var sample = 1
++        while (maxSide / (sample * 2) >= MAX_PHOTO_DIMENSION) {
++            sample *= 2
++        }
++        val opts = BitmapFactory.Options().apply {
++            inSampleSize = sample
++            inPreferredConfig = Bitmap.Config.ARGB_8888
++        }
++        val bitmap = runCatching {
++            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
++        }.getOrNull() ?: return emptyList()
++        return try {
++            seedsOf(bitmap, maxCount)
++        } finally {
++            bitmap.recycle()
++        }
++    }
++
++    private fun seedOf(bitmap: Bitmap): Int? = seedsOf(bitmap, 1).firstOrNull()
++
++    private fun seedsOf(bitmap: Bitmap, maxCount: Int): List<Int> {
+         val width = bitmap.width
+         val height = bitmap.height
+-        if (width <= 0 || height <= 0) return null
++        if (width <= 0 || height <= 0) return emptyList()
+         val pixels = IntArray(width * height)
+         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+         var count = 0
+         for (pixel in pixels) {
+             if (pixel ushr 24 >= 0x80) pixels[count++] = pixel
+         }
+-        if (count == 0) return null
++        if (count == 0) return emptyList()
+         val quantized = QuantizerCelebi.quantize(pixels.copyOf(count), MAX_PHOTO_COLORS)
+-        if (quantized.isEmpty()) return null
+-        return Score.score(quantized).firstOrNull()
++        if (quantized.isEmpty()) return emptyList()
++        return Score.score(quantized, maxCount.coerceAtLeast(1), DEFAULT_SEED, true)
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/StockThemeColors.kt b/TMessagesProj/src/main/java/tele/helpers/StockThemeColors.kt
+new file mode 100644
+index 0000000000..4d922ec506
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/StockThemeColors.kt
+@@ -0,0 +1,610 @@
++package tele.helpers
++
++import android.app.Activity
++import android.util.SparseIntArray
++import androidx.core.graphics.ColorUtils
++import com.google.android.material.color.utilities.Hct
++import com.google.android.material.color.utilities.SchemeTonalSpot
++import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.MediaDataController
++import org.telegram.messenger.NotificationCenter
++import org.telegram.tgnet.TLRPC
++import org.telegram.ui.ActionBar.EmojiThemes
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.ActionBar.theme.ThemeKey
++import org.telegram.ui.Components.ChatThemeBottomSheet
++import tele.TeleConfig
++import java.util.concurrent.atomic.AtomicInteger
++
++object StockThemeColors {
++
++    const val GENERATED_EMOJI = "\u2728"
++    const val KEY_DARK_BLUE = "Dark Blue"
++    const val KEY_NIGHT = "Night"
++    const val KEY_DAY = "Day"
++    const val KEY_CLASSIC = "Blue"
++
++    private const val PREFS_NAME = "tele_stock_themes"
++    private const val KEY_LIGHT = "saved_light"
++    private const val KEY_DARK = "saved_dark"
++    private const val MAX_SAVED = 12
++
++    private val listVersion = AtomicInteger(0)
++
++    private val ON_ACCENT_KEYS = intArrayOf(
++        Theme.key_chat_messagePanelVoicePressed,
++        Theme.key_chat_messagePanelVoiceDuration,
++        Theme.key_chat_recordedVoicePlayPause,
++        Theme.key_chat_recordedVoiceProgressInner,
++        Theme.key_featuredStickers_buttonText,
++        Theme.key_featuredStickers_addedIcon,
++        Theme.key_featuredStickers_buttonProgress,
++        Theme.key_chats_actionIcon,
++        Theme.key_chats_mentionIcon,
++        Theme.key_chats_verifiedCheck,
++        Theme.key_profile_actionIcon,
++        Theme.key_profile_verifiedCheck,
++        Theme.key_checkboxCheck,
++        Theme.key_checkboxSquareCheck,
++        Theme.key_dialogCheckboxSquareCheck,
++        Theme.key_dialogRoundCheckBoxCheck,
++        Theme.key_dialogFloatingIcon,
++        Theme.key_chat_attachCheckBoxCheck,
++        Theme.key_chat_attachIcon,
++        Theme.key_chat_goDownButtonCounter,
++        Theme.key_chat_inReactionButtonTextSelected,
++        Theme.key_chat_msgIvButtonPrimaryInText,
++        Theme.key_chat_msgIvButtonPrimaryOutText,
++        Theme.key_fastScrollText,
++        Theme.key_groupcreate_spanText,
++        Theme.key_groupcreate_spanDelete,
++        Theme.key_contacts_inviteText,
++        Theme.key_location_sendLocationIcon,
++        Theme.key_location_sendLocationText,
++        Theme.key_passport_authorizeText,
++        Theme.key_switchTrackBlueThumbChecked
++    )
++
++    @JvmStatic
++    fun adjustOnAccentContrast(colors: SparseIntArray, accentColor: Int) {
++        if (!TeleConfig.STOCK_THEME_COLORS.value || accentColor == 0) return
++        val buttonColor = colors.get(Theme.key_featuredStickers_addButton, accentColor)
++        val opaque = (if (buttonColor != 0) buttonColor else accentColor) or 0xFF000000.toInt()
++        if (ColorUtils.calculateLuminance(opaque) <= 0.42) return
++        val darkOnAccent = ColorUtils.blendARGB(opaque, 0xFF000000.toInt(), 0.82f)
++        for (key in ON_ACCENT_KEYS) {
++            colors.put(key, darkOnAccent)
++        }
++    }
++
++    enum class BackgroundMode {
++        GENERATED,
++        STANDARD,
++        KEEP
++    }
++
++    data class GeneratedAccent(
++        val seed: Int,
++        val accent: Int,
++        val bubble: Int,
++        val bubble2: Int,
++        val bg1: Int,
++        val bg2: Int,
++        val bg3: Int,
++        val bg4: Int,
++        val dark: Boolean
++    )
++
++    data class PatternOption(
++        val slug: String,
++        val emoji: String,
++        val chatTheme: EmojiThemes?,
++        val themeIndex: Int
++    )
++
++    data class SavedMeta(
++        val themeKey: String,
++        val accentId: Int,
++        val seeds: List<Int>,
++        val selectedIndex: Int,
++        val bgMode: BackgroundMode,
++        val patternSlug: String,
++        val sourceTag: String
++    )
++
++    private data class SavedRef(val themeKey: String, val accentId: Int)
++
++    @JvmStatic
++    fun version(): Int = listVersion.get()
++
++    @JvmStatic
++    fun availablePatterns(account: Int, dark: Boolean): List<PatternOption> {
++        val out = ArrayList<PatternOption>()
++        out.add(PatternOption("", "\uD83C\uDFE0", null, 0))
++        val seen = HashSet<String>()
++        val preferred = if (dark) 2 else 0
++        val list = MediaDataController.getInstance(account).defaultEmojiThemes
++        for (item in list) {
++            val ct = item?.chatTheme ?: continue
++            val emoji = ct.emoji ?: continue
++            if (emoji == "\uD83C\uDFE0" || emoji == "\uD83C\uDFA8" || emoji == GENERATED_EMOJI) continue
++            if (ct.items.isEmpty()) continue
++            val idx = when {
++                ct.items.size > preferred -> preferred
++                dark && ct.items.size > 1 -> 1
++                else -> 0
++            }
++            val wp = ct.getWallpaper(idx) ?: ct.getWallpaper(0) ?: continue
++            val slug = wp.slug
++            if (slug.isNullOrEmpty() || !seen.add(slug)) continue
++            val wpIdx = if (ct.getWallpaper(idx) != null) idx else 0
++            out.add(PatternOption(slug, emoji, ct, wpIdx))
++        }
++        return out
++    }
++
++    @JvmStatic
++    fun themeFor(key: String): Theme.ThemeInfo? {
++        val info = Theme.getTheme(key) ?: return null
++        if (info.themeAccents == null || info.themeAccents.isEmpty()) return null
++        return info
++    }
++
++    @JvmStatic
++    fun defaultBaseKey(dark: Boolean): String {
++        val current = Theme.getActiveTheme()
++        if (dark) {
++            if (current != null && (current.getKey() == KEY_NIGHT || current.getKey() == KEY_DARK_BLUE)) {
++                return current.getKey()
++            }
++            val saved = themeConfig()?.getString("lastDarkTheme", null)
++            if (saved == KEY_NIGHT || saved == KEY_DARK_BLUE) return saved
++            return KEY_NIGHT
++        } else {
++            if (current != null && (current.getKey() == KEY_DAY || current.getKey() == KEY_CLASSIC)) {
++                return current.getKey()
++            }
++            val saved = themeConfig()?.getString("lastDayTheme", null)
++            if (saved == KEY_DAY || saved == KEY_CLASSIC) return saved
++            return KEY_DAY
++        }
++    }
++
++    @JvmStatic
++    fun targetTheme(): Theme.ThemeInfo? {
++        val dark = Theme.isCurrentThemeDark()
++        themeFor(defaultBaseKey(dark))?.let { return it }
++        return Theme.themes.firstOrNull {
++            !MaterialTheme.isMaterial(it) && it.themeAccents != null && it.themeAccents.isNotEmpty() && it.isDark() == dark
++        }
++    }
++
++    @JvmStatic
++    fun generate(seed: Int, dark: Boolean): GeneratedAccent {
++        val opaque = seed or 0xFF000000.toInt()
++        val scheme = SchemeTonalSpot(Hct.fromInt(opaque), dark, 0.0)
++        val p = scheme.primaryPalette
++        val s = scheme.secondaryPalette
++        val t = scheme.tertiaryPalette
++        val n = scheme.neutralPalette
++        val nv = scheme.neutralVariantPalette
++        return if (dark) {
++            GeneratedAccent(
++                seed = opaque,
++                accent = p.tone(72),
++                bubble = p.tone(32),
++                bubble2 = p.tone(24),
++                bg1 = p.tone(11),
++                bg2 = s.tone(15),
++                bg3 = t.tone(12),
++                bg4 = nv.tone(16),
++                dark = true
++            )
++        } else {
++            GeneratedAccent(
++                seed = opaque,
++                accent = p.tone(40),
++                bubble = p.tone(44),
++                bubble2 = p.tone(36),
++                bg1 = p.tone(92),
++                bg2 = s.tone(94),
++                bg3 = t.tone(90),
++                bg4 = n.tone(95),
++                dark = false
++            )
++        }
++    }
++
++    @JvmStatic
++    fun apply(
++        themeInfo: Theme.ThemeInfo,
++        generated: GeneratedAccent,
++        bgMode: BackgroundMode,
++        patternSlug: String = "",
++        seeds: List<Int> = listOf(generated.seed),
++        selectedIndex: Int = 0,
++        sourceTag: String = "",
++        replaceThemeKey: String? = null,
++        replaceAccentId: Int = -1
++    ): Boolean {
++        val savedId = createAndSaveAccent(
++            themeInfo = themeInfo,
++            generated = generated,
++            bgMode = bgMode,
++            patternSlug = patternSlug,
++            seeds = seeds,
++            selectedIndex = selectedIndex,
++            sourceTag = sourceTag,
++            replaceThemeKey = replaceThemeKey,
++            replaceAccentId = replaceAccentId
++        ) ?: return false
++        if (savedId < 0) return false
++        val nightSlot = Theme.isCurrentThemeNight()
++        themeConfig()?.edit()
++            ?.putString(if (themeInfo.isDark()) "lastDarkTheme" else "lastDayTheme", themeInfo.getKey())
++            ?.commit()
++        Theme.applyTheme(themeInfo, nightSlot)
++        if (bgMode != BackgroundMode.KEEP) {
++            if (patternSlug.isNotEmpty()) {
++                Theme.PatternsLoader.createLoader(true)
++            }
++            Theme.reloadWallpaper(true)
++        }
++        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.didSetNewTheme, nightSlot)
++        return true
++    }
++
++    @JvmStatic
++    fun applyBoth(
++        seed: Int,
++        darkTheme: Theme.ThemeInfo,
++        lightTheme: Theme.ThemeInfo,
++        bgMode: BackgroundMode,
++        patternSlug: String = "",
++        seeds: List<Int> = listOf(seed),
++        selectedIndex: Int = 0,
++        sourceTag: String = "",
++        replaceThemeKey: String? = null,
++        replaceAccentId: Int = -1
++    ): Boolean {
++        val replaceIsDark = replaceThemeKey != null && (replaceThemeKey == KEY_NIGHT || replaceThemeKey == KEY_DARK_BLUE)
++        val darkId = createAndSaveAccent(
++            themeInfo = darkTheme,
++            generated = generate(seed, true),
++            bgMode = bgMode,
++            patternSlug = patternSlug,
++            seeds = seeds,
++            selectedIndex = selectedIndex,
++            sourceTag = sourceTag,
++            replaceThemeKey = if (replaceIsDark) replaceThemeKey else null,
++            replaceAccentId = if (replaceIsDark) replaceAccentId else -1
++        )
++        val lightId = createAndSaveAccent(
++            themeInfo = lightTheme,
++            generated = generate(seed, false),
++            bgMode = bgMode,
++            patternSlug = patternSlug,
++            seeds = seeds,
++            selectedIndex = selectedIndex,
++            sourceTag = sourceTag,
++            replaceThemeKey = if (!replaceIsDark) replaceThemeKey else null,
++            replaceAccentId = if (!replaceIsDark) replaceAccentId else -1
++        )
++        if (darkId == null && lightId == null) return false
++        val currentDark = Theme.isCurrentThemeDark()
++        val nightSlot = Theme.isCurrentThemeNight()
++        themeConfig()?.edit()
++            ?.putString("lastDarkTheme", darkTheme.getKey())
++            ?.putString("lastDayTheme", lightTheme.getKey())
++            ?.commit()
++        val mainPrefs = ApplicationLoader.applicationContext
++            ?.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE)
++        if (nightSlot) {
++            mainPrefs?.edit()
++                ?.putString("theme", lightTheme.getKey())
++                ?.putString("nighttheme", darkTheme.getKey())
++                ?.commit()
++            Theme.tele_applyDayNightThemes(lightTheme, darkTheme, true)
++        } else if (currentDark) {
++            mainPrefs?.edit()
++                ?.putString("nighttheme", darkTheme.getKey())
++                ?.commit()
++            Theme.setCurrentNightTheme(darkTheme)
++            Theme.applyTheme(darkTheme, false)
++        } else {
++            mainPrefs?.edit()
++                ?.putString("nighttheme", darkTheme.getKey())
++                ?.commit()
++            Theme.setCurrentNightTheme(darkTheme)
++            Theme.applyTheme(lightTheme, false)
++        }
++        if (bgMode != BackgroundMode.KEEP) {
++            if (patternSlug.isNotEmpty()) {
++                Theme.PatternsLoader.createLoader(true)
++            }
++            Theme.reloadWallpaper(true)
++        }
++        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.didSetNewTheme, nightSlot)
++        return true
++    }
++
++    private fun createAndSaveAccent(
++        themeInfo: Theme.ThemeInfo,
++        generated: GeneratedAccent,
++        bgMode: BackgroundMode,
++        patternSlug: String,
++        seeds: List<Int>,
++        selectedIndex: Int,
++        sourceTag: String,
++        replaceThemeKey: String?,
++        replaceAccentId: Int
++    ): Int? {
++        if (themeInfo.themeAccents == null || themeInfo.themeAccents.isEmpty()) return null
++        val reusing = replaceThemeKey == themeInfo.getKey() && replaceAccentId >= 0
++        val existing = if (reusing) themeInfo.themeAccentsMap?.get(replaceAccentId) else null
++        val accent = if (existing != null) {
++            themeInfo.setCurrentAccentId(existing.id)
++            existing.getPathToWallpaper()?.delete()
++            existing
++        } else {
++            themeInfo.getAccent(true) ?: return null
++        }
++        accent.accentColor = generated.accent
++        accent.myMessagesAccentColor = generated.bubble
++        accent.myMessagesGradientAccentColor1 = generated.bubble2
++        accent.myMessagesGradientAccentColor2 = 0
++        accent.myMessagesGradientAccentColor3 = 0
++        when (bgMode) {
++            BackgroundMode.GENERATED -> {
++                if (themeInfo.getKey() == KEY_NIGHT) {
++                    val scheme = SchemeTonalSpot(Hct.fromInt(generated.seed), true, 0.0)
++                    accent.backgroundOverrideColor = scheme.primaryPalette.tone(66).toLong()
++                    accent.backgroundGradientOverrideColor1 = scheme.secondaryPalette.tone(60).toLong()
++                    accent.backgroundGradientOverrideColor2 = scheme.tertiaryPalette.tone(64).toLong()
++                    accent.backgroundGradientOverrideColor3 = scheme.primaryPalette.tone(54).toLong()
++                    accent.patternIntensity = -0.50f
++                } else {
++                    accent.backgroundOverrideColor = generated.bg1.toLong()
++                    accent.backgroundGradientOverrideColor1 = generated.bg2.toLong()
++                    accent.backgroundGradientOverrideColor2 = generated.bg3.toLong()
++                    accent.backgroundGradientOverrideColor3 = generated.bg4.toLong()
++                    accent.patternIntensity = if (generated.dark) 0.45f else 0.50f
++                }
++                accent.backgroundRotation = 45
++                accent.patternSlug = patternSlug
++                accent.overrideWallpaper = null
++                themeInfo.setOverrideWallpaper(null)
++            }
++            BackgroundMode.STANDARD -> {
++                if (patternSlug.isNotEmpty()) {
++                    when (themeInfo.getKey()) {
++                        KEY_CLASSIC -> {
++                            accent.backgroundOverrideColor = 0xFFDBDDBB.toInt().toLong()
++                            accent.backgroundGradientOverrideColor1 = 0xFF6BA587.toInt().toLong()
++                            accent.backgroundGradientOverrideColor2 = 0xFFD5D88D.toInt().toLong()
++                            accent.backgroundGradientOverrideColor3 = 0xFF88B884.toInt().toLong()
++                            accent.patternIntensity = 0.50f
++                        }
++                        KEY_NIGHT -> {
++                            val scheme = SchemeTonalSpot(Hct.fromInt(generated.seed), true, 0.0)
++                            accent.backgroundOverrideColor = scheme.primaryPalette.tone(62).toLong()
++                            accent.backgroundGradientOverrideColor1 = scheme.secondaryPalette.tone(56).toLong()
++                            accent.backgroundGradientOverrideColor2 = scheme.tertiaryPalette.tone(60).toLong()
++                            accent.backgroundGradientOverrideColor3 = scheme.neutralVariantPalette.tone(52).toLong()
++                            accent.patternIntensity = -0.45f
++                        }
++                        KEY_DARK_BLUE -> {
++                            val c = 0xFF151E27.toInt().toLong()
++                            accent.backgroundOverrideColor = c
++                            accent.backgroundGradientOverrideColor1 = c
++                            accent.backgroundGradientOverrideColor2 = c
++                            accent.backgroundGradientOverrideColor3 = c
++                            accent.patternIntensity = 0.45f
++                        }
++                        else -> {
++                            val c = 0xFFE6EBEF.toInt().toLong()
++                            accent.backgroundOverrideColor = c
++                            accent.backgroundGradientOverrideColor1 = c
++                            accent.backgroundGradientOverrideColor2 = c
++                            accent.backgroundGradientOverrideColor3 = c
++                            accent.patternIntensity = 0.50f
++                        }
++                    }
++                    accent.backgroundRotation = 45
++                    accent.patternSlug = patternSlug
++                } else {
++                    accent.backgroundOverrideColor = 0
++                    accent.backgroundGradientOverrideColor1 = 0
++                    accent.backgroundGradientOverrideColor2 = 0
++                    accent.backgroundGradientOverrideColor3 = 0
++                    accent.backgroundRotation = 45
++                    accent.patternIntensity = 0f
++                    accent.patternSlug = ""
++                }
++                accent.overrideWallpaper = null
++                themeInfo.setOverrideWallpaper(null)
++            }
++            BackgroundMode.KEEP -> {}
++        }
++        Theme.saveThemeAccents(themeInfo, true, false, false, false)
++        remember(
++            themeKey = themeInfo.getKey(),
++            accentId = accent.id,
++            dark = themeInfo.isDark(),
++            replaceThemeKey = replaceThemeKey,
++            replaceAccentId = replaceAccentId
++        )
++        saveMeta(
++            SavedMeta(
++                themeKey = themeInfo.getKey(),
++                accentId = accent.id,
++                seeds = seeds.ifEmpty { listOf(generated.seed) },
++                selectedIndex = selectedIndex.coerceIn(0, (seeds.size - 1).coerceAtLeast(0)),
++                bgMode = bgMode,
++                patternSlug = patternSlug,
++                sourceTag = sourceTag
++            )
++        )
++        return accent.id
++    }
++
++    @JvmStatic
++    fun loadMeta(themeInfo: Theme.ThemeInfo?, accentId: Int): SavedMeta? {
++        if (themeInfo == null) return null
++        val key = themeInfo.getKey()
++        val raw = prefs()?.getString(metaKey(key, accentId), null)
++        if (!raw.isNullOrEmpty()) {
++            val parts = raw.split('|')
++            if (parts.size >= 4) {
++                val parsedSeeds = parts[0].split(',').mapNotNull { it.toIntOrNull() }
++                val idx = parts[1].toIntOrNull() ?: 0
++                val mode = runCatching { BackgroundMode.valueOf(parts[2]) }.getOrDefault(BackgroundMode.GENERATED)
++                val slug = parts[3]
++                val tag = parts.getOrNull(4) ?: ""
++                if (parsedSeeds.isNotEmpty()) {
++                    return SavedMeta(
++                        themeKey = key,
++                        accentId = accentId,
++                        seeds = parsedSeeds,
++                        selectedIndex = idx.coerceIn(0, parsedSeeds.lastIndex),
++                        bgMode = mode,
++                        patternSlug = slug,
++                        sourceTag = tag
++                    )
++                }
++            }
++        }
++        val accent = themeInfo.themeAccentsMap?.get(accentId) ?: return null
++        val fallbackSeed = if (accent.accentColor != 0) accent.accentColor else 0xFF2AABEE.toInt()
++        val mode = if (accent.backgroundOverrideColor != 0L) BackgroundMode.GENERATED else BackgroundMode.STANDARD
++        return SavedMeta(
++            themeKey = key,
++            accentId = accentId,
++            seeds = listOf(fallbackSeed),
++            selectedIndex = 0,
++            bgMode = mode,
++            patternSlug = accent.patternSlug ?: "",
++            sourceTag = ""
++        )
++    }
++
++    @JvmStatic
++    fun isGeneratedItem(item: ChatThemeBottomSheet.ChatThemeItem?): Boolean =
++        item?.chatTheme?.emoji == GENERATED_EMOJI
++
++    @JvmStatic
++    fun previewItems(account: Int, dark: Boolean): List<ChatThemeBottomSheet.ChatThemeItem> {
++        if (!TeleConfig.STOCK_THEME_COLORS.value) return emptyList()
++        val saved = loadSaved(dark)
++        if (saved.isEmpty()) return emptyList()
++        val alive = ArrayList<SavedRef>(saved.size)
++        val out = ArrayList<ChatThemeBottomSheet.ChatThemeItem>(saved.size)
++        val themeIndex = if (dark) 2 else 0
++        for (ref in saved) {
++            val info = Theme.getTheme(ref.themeKey) ?: continue
++            val accents = info.themeAccentsMap ?: continue
++            if (accents.get(ref.accentId) == null) continue
++            alive.add(ref)
++            val chatTheme = EmojiThemes(account)
++            chatTheme.emoji = GENERATED_EMOJI
++            chatTheme.key = ThemeKey.ofEmoticon("$GENERATED_EMOJI:${ref.themeKey}:${ref.accentId}")
++            chatTheme.chatTheme = TLRPC.ChatTheme.ofEmoticon(GENERATED_EMOJI)
++            for (i in 0 until 4) {
++                chatTheme.items.add(EmojiThemes.ThemeItem().apply {
++                    themeInfo = info
++                    accentId = ref.accentId
++                })
++            }
++            chatTheme.loadPreviewColors(account)
++            val item = ChatThemeBottomSheet.ChatThemeItem(chatTheme)
++            item.themeIndex = themeIndex
++            out.add(item)
++        }
++        if (alive.size != saved.size) {
++            saveList(dark, alive)
++        }
++        return out
++    }
++
++    @JvmStatic
++    fun removeSaved(themeInfo: Theme.ThemeInfo?, accentId: Int): Boolean {
++        if (themeInfo == null) return false
++        val dark = themeInfo.isDark()
++        val key = themeInfo.getKey()
++        val saved = loadSaved(dark)
++        val filtered = saved.filterNot { it.themeKey == key && it.accentId == accentId }
++        if (filtered.size == saved.size) return false
++        saveList(dark, filtered)
++        prefs()?.edit()?.remove(metaKey(key, accentId))?.apply()
++        listVersion.incrementAndGet()
++        return true
++    }
++
++    private fun remember(
++        themeKey: String,
++        accentId: Int,
++        dark: Boolean,
++        replaceThemeKey: String?,
++        replaceAccentId: Int
++    ) {
++        val list = loadSaved(dark).toMutableList()
++        val newRef = SavedRef(themeKey, accentId)
++        val replaceIdx = if (replaceThemeKey != null && replaceAccentId >= 0) {
++            list.indexOfFirst { it.themeKey == replaceThemeKey && it.accentId == replaceAccentId }
++        } else {
++            -1
++        }
++        if (replaceIdx >= 0) {
++            if (replaceThemeKey != themeKey || replaceAccentId != accentId) {
++                prefs()?.edit()?.remove(metaKey(replaceThemeKey!!, replaceAccentId))?.apply()
++            }
++            list[replaceIdx] = newRef
++            val deduped = ArrayList<SavedRef>(list.size)
++            for (i in list.indices) {
++                if (i != replaceIdx && list[i] == newRef) continue
++                deduped.add(list[i])
++            }
++            saveList(dark, deduped)
++        } else {
++            list.removeAll { it == newRef }
++            list.add(newRef)
++            while (list.size > MAX_SAVED) {
++                val dropped = list.removeAt(0)
++                prefs()?.edit()?.remove(metaKey(dropped.themeKey, dropped.accentId))?.apply()
++            }
++            saveList(dark, list)
++        }
++        listVersion.incrementAndGet()
++    }
++
++    private fun saveMeta(meta: SavedMeta) {
++        val encoded = "${meta.seeds.joinToString(",")}|${meta.selectedIndex}|${meta.bgMode.name}|${meta.patternSlug}|${meta.sourceTag}"
++        prefs()?.edit()?.putString(metaKey(meta.themeKey, meta.accentId), encoded)?.apply()
++    }
++
++    private fun metaKey(themeKey: String, accentId: Int): String = "meta_${themeKey}_$accentId"
++
++    private fun prefs() =
++        ApplicationLoader.applicationContext?.getSharedPreferences(PREFS_NAME, Activity.MODE_PRIVATE)
++
++    private fun themeConfig() =
++        ApplicationLoader.applicationContext?.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE)
++
++    private fun loadSaved(dark: Boolean): List<SavedRef> {
++        val raw = prefs()?.getString(if (dark) KEY_DARK else KEY_LIGHT, "") ?: ""
++        if (raw.isEmpty()) return emptyList()
++        return raw.split('\n').mapNotNull { line ->
++            val sep = line.lastIndexOf(':')
++            if (sep <= 0) return@mapNotNull null
++            val id = line.substring(sep + 1).toIntOrNull() ?: return@mapNotNull null
++            SavedRef(line.substring(0, sep), id)
++        }
++    }
++
++    private fun saveList(dark: Boolean, list: List<SavedRef>) {
++        val encoded = list.joinToString("\n") { "${it.themeKey}:${it.accentId}" }
++        prefs()?.edit()
++            ?.putString(if (dark) KEY_DARK else KEY_LIGHT, encoded)
++            ?.apply()
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 7a4dde3f24..67e7f30fd9 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1848,5 +1848,25 @@ object TeleTextRu {
+         "Unlocks local voice transcription, dictation and call captions without Premium; models run on this device." to "Открывает локальную расшифровку голосовых, диктовку и субтитры в звонках без Premium; модели работают на устройстве.",
+         "Long-press floating date for calendar" to "Календарь по долгому нажатию на дату",
+         "Long-pressing the floating date while scrolling opens the chat calendar; tapping still jumps up." to "Долгое нажатие на плавающую дату при прокрутке открывает календарь чата; обычный тап по-прежнему листает вверх.",
++        "Generate stock theme colors" to "Генерация цветов стандартных тем",
++        "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Добавляет в «Настройки чатов» генератор акцентов и фона чата для стандартных тем Telegram из системной палитры или картинки.",
++        "Generate theme colors" to "Сгенерировать цвета темы",
++        "Edit theme colors" to "Редактировать цвета темы",
++        "Generated theme" to "Сгенерированная тема",
++        "System palette" to "Системная палитра",
++        "Pick image" to "Выбрать картинку",
++        "Base theme" to "Базовая тема",
++        "Light theme" to "Светлая тема",
++        "Dark theme" to "Тёмная тема",
++        "Chat background" to "Фон чата",
++        "Background pattern" to "Узор фона",
++        "Generated" to "Сгенерированный",
++        "Standard" to "Стандартный",
++        "Keep current" to "Оставить текущий",
++        "Apply to both day and night" to "Применить к тёмной и светлой теме",
++        "Extracting colors…" to "Извлекаю цвета…",
++        "Couldn't read colors from image" to "Не удалось прочитать цвета из картинки",
++        "Remove generated theme" to "Удалить сгенерированную тему",
++        "Remove this generated color theme from the list?" to "Убрать эту сгенерированную цветовую тему из списка?",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 9ad2fa5e11..0b167fb65b 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1848,5 +1848,25 @@ object TeleTextUk {
+         "Unlocks local voice transcription, dictation and call captions without Premium; models run on this device." to "Відкриває локальну розшифровку голосових, диктування та субтитри у дзвінках без Premium; моделі працюють на пристрої.",
+         "Long-press floating date for calendar" to "Календар за довгим натисканням на дату",
+         "Long-pressing the floating date while scrolling opens the chat calendar; tapping still jumps up." to "Довге натискання на плаваючу дату під час прокручування відкриває календар чату; звичайний тап і далі гортає вгору.",
++        "Generate stock theme colors" to "Генерація кольорів стандартних тем",
++        "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Додає в «Налаштування чатів» генератор акцентів і фону чату для стандартних тем Telegram із системної палітри або зображення.",
++        "Generate theme colors" to "Згенерувати кольори теми",
++        "Edit theme colors" to "Редагувати кольори теми",
++        "Generated theme" to "Згенерована тема",
++        "System palette" to "Системна палітра",
++        "Pick image" to "Обрати зображення",
++        "Base theme" to "Базова тема",
++        "Light theme" to "Світла тема",
++        "Dark theme" to "Темна тема",
++        "Chat background" to "Фон чату",
++        "Background pattern" to "Візерунок фону",
++        "Generated" to "Згенерований",
++        "Standard" to "Стандартний",
++        "Keep current" to "Залишити поточний",
++        "Apply to both day and night" to "Застосувати до темної та світлої теми",
++        "Extracting colors…" to "Витягаю кольори…",
++        "Couldn't read colors from image" to "Не вдалося зчитати кольори із зображення",
++        "Remove generated theme" to "Видалити згенеровану тему",
++        "Remove this generated color theme from the list?" to "Прибрати цю згенеровану колірну тему зі списку?",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
+new file mode 100644
+index 0000000000..cd624bb66d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
+@@ -0,0 +1,855 @@
++package tele.ui
++
++import android.app.Activity
++import android.content.Context
++import android.content.Intent
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.LinearGradient
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.PorterDuff
++import android.graphics.PorterDuffColorFilter
++import android.graphics.Rect
++import android.graphics.RectF
++import android.graphics.Shader
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.GradientDrawable
++import android.os.Build
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.FrameLayout
++import android.widget.HorizontalScrollView
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.Emoji
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.R
++import org.telegram.messenger.SvgHelper
++import org.telegram.messenger.Utilities
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.BottomSheet
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Cells.CheckBoxCell
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.LayoutHelper
++import tele.TeleConfig
++import tele.TeleHooks
++import tele.helpers.MaterialPalette
++import tele.helpers.StockThemeColors
++import tele.helpers.TeleLowercase
++import java.lang.ref.WeakReference
++
++class TeleStockThemeColorsSheet(
++    private val fragment: BaseFragment,
++    private val editingMeta: StockThemeColors.SavedMeta? = null
++) : BottomSheet(fragment.parentActivity, false, fragment.resourceProvider) {
++
++    private val dark = if (editingMeta != null) {
++        editingMeta.themeKey == StockThemeColors.KEY_NIGHT || editingMeta.themeKey == StockThemeColors.KEY_DARK_BLUE
++    } else {
++        Theme.isCurrentThemeDark()
++    }
++    private val seeds = ArrayList<Int>()
++    private var selectedIndex = 0
++    private var darkBaseKey = if (editingMeta != null && dark) editingMeta.themeKey else StockThemeColors.defaultBaseKey(true)
++    private var lightBaseKey = if (editingMeta != null && !dark) editingMeta.themeKey else StockThemeColors.defaultBaseKey(false)
++    private var bgMode = editingMeta?.bgMode ?: StockThemeColors.BackgroundMode.GENERATED
++    private var applyBoth = false
++    private var sourceTag = editingMeta?.sourceTag ?: ""
++
++    private val patterns: List<StockThemeColors.PatternOption> =
++        StockThemeColors.availablePatterns(fragment.currentAccount, dark)
++    private var selectedPatternIndex = run {
++        val slug = editingMeta?.patternSlug ?: ""
++        if (slug.isEmpty()) 0 else patterns.indexOfFirst { it.slug == slug }.coerceAtLeast(0)
++    }
++    private val patternBitmaps = HashMap<Int, Bitmap>()
++    private val patternTiles = ArrayList<PatternTile>()
++
++    private val previewView: PreviewCard
++    private val swatchesRow: LinearLayout
++    private val systemBtn: TextView
++    private val imageBtn: TextView
++    private val applyBtn: TextView
++    private val statusView: TextView
++    private val primaryBaseChips = LinkedHashMap<String, TextView>()
++    private val secondaryBaseChips = LinkedHashMap<String, TextView>()
++    private val secondaryBaseLabel: TextView
++    private val secondaryBaseRow: LinearLayout
++    private val bgChips = LinkedHashMap<StockThemeColors.BackgroundMode, TextView>()
++    private val patternLabel: TextView
++    private val patternScroll: HorizontalScrollView
++
++    init {
++        val context = fragment.parentActivity
++        val root = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(AndroidUtilities.dp(20f), AndroidUtilities.dp(12f), AndroidUtilities.dp(20f), AndroidUtilities.dp(16f))
++        }
++
++        val titleView = TextView(context).apply {
++            text = TeleLowercase.lc(if (editingMeta != null) "Edit theme colors" else "Generate theme colors")
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider))
++        }
++        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++
++        statusView = TextView(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++            setTextColor(Theme.getColor(Theme.key_dialogTextGray2, resourcesProvider))
++        }
++        root.addView(statusView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 2f, 0f, 12f))
++
++        previewView = PreviewCard(context)
++        root.addView(previewView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 118, 0f, 0f, 0f, 12f))
++
++        val sourceRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++        }
++        systemBtn = makeActionChip(context, TeleLowercase.lc("System palette")) {
++            loadSystemSeeds()
++        }
++        imageBtn = makeActionChip(context, TeleLowercase.lc("Pick image")) {
++            launchImagePicker()
++        }
++        if (Build.VERSION.SDK_INT >= 31) {
++            sourceRow.addView(systemBtn, LayoutHelper.createLinear(0, 38, 1f, 0, 0, 8, 0))
++            sourceRow.addView(imageBtn, LayoutHelper.createLinear(0, 38, 1f, 0, 0, 0, 0))
++        } else {
++            sourceRow.addView(imageBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 38))
++        }
++        root.addView(sourceRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 12f))
++
++        swatchesRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_HORIZONTAL
++        }
++        root.addView(swatchesRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0f, 0f, 0f, 10f))
++
++        val baseLabel = makeSectionLabel(context, TeleLowercase.lc("Base theme"))
++        root.addView(baseLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 6f))
++
++        val primaryBaseRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++        }
++        val primaryOptions = if (dark) {
++            listOf(
++                StockThemeColors.KEY_DARK_BLUE to TeleLowercase.lc(LocaleController.getString(R.string.ThemeDark)),
++                StockThemeColors.KEY_NIGHT to TeleLowercase.lc(LocaleController.getString(R.string.ThemeNight))
++            )
++        } else {
++            listOf(
++                StockThemeColors.KEY_DAY to TeleLowercase.lc(LocaleController.getString(R.string.ThemeDay)),
++                StockThemeColors.KEY_CLASSIC to TeleLowercase.lc(LocaleController.getString(R.string.ThemeClassic))
++            )
++        }
++        primaryOptions.forEachIndexed { idx, (key, label) ->
++            val chip = makeOptionChip(context, label) {
++                if (dark) darkBaseKey = key else lightBaseKey = key
++                refreshPreview()
++            }
++            primaryBaseChips[key] = chip
++            primaryBaseRow.addView(
++                chip,
++                LayoutHelper.createLinear(0, 36, 1f, 0, 0, if (idx == 0) 8 else 0, 0)
++            )
++        }
++        root.addView(primaryBaseRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 10f))
++
++        secondaryBaseLabel = makeSectionLabel(
++            context,
++            TeleLowercase.lc(if (dark) "Light theme" else "Dark theme")
++        ).apply {
++            visibility = View.GONE
++        }
++        root.addView(secondaryBaseLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 6f))
++
++        secondaryBaseRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            visibility = View.GONE
++        }
++        val secondaryOptions = if (dark) {
++            listOf(
++                StockThemeColors.KEY_DAY to TeleLowercase.lc(LocaleController.getString(R.string.ThemeDay)),
++                StockThemeColors.KEY_CLASSIC to TeleLowercase.lc(LocaleController.getString(R.string.ThemeClassic))
++            )
++        } else {
++            listOf(
++                StockThemeColors.KEY_DARK_BLUE to TeleLowercase.lc(LocaleController.getString(R.string.ThemeDark)),
++                StockThemeColors.KEY_NIGHT to TeleLowercase.lc(LocaleController.getString(R.string.ThemeNight))
++            )
++        }
++        secondaryOptions.forEachIndexed { idx, (key, label) ->
++            val chip = makeOptionChip(context, label) {
++                if (dark) lightBaseKey = key else darkBaseKey = key
++                refreshPreview()
++            }
++            secondaryBaseChips[key] = chip
++            secondaryBaseRow.addView(
++                chip,
++                LayoutHelper.createLinear(0, 36, 1f, 0, 0, if (idx == 0) 8 else 0, 0)
++            )
++        }
++        root.addView(secondaryBaseRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 10f))
++
++        val bgLabel = makeSectionLabel(context, TeleLowercase.lc("Chat background"))
++        root.addView(bgLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 6f))
++
++        val bgRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++        }
++        val bgOptions = listOf(
++            StockThemeColors.BackgroundMode.GENERATED to TeleLowercase.lc("Generated"),
++            StockThemeColors.BackgroundMode.STANDARD to TeleLowercase.lc("Standard"),
++            StockThemeColors.BackgroundMode.KEEP to TeleLowercase.lc("Keep current")
++        )
++        bgOptions.forEachIndexed { idx, (mode, label) ->
++            val chip = makeOptionChip(context, label) {
++                bgMode = mode
++                refreshPreview()
++            }
++            bgChips[mode] = chip
++            bgRow.addView(
++                chip,
++                LayoutHelper.createLinear(0, 36, 1f, 0, 0, if (idx < bgOptions.lastIndex) 6 else 0, 0)
++            )
++        }
++        root.addView(bgRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 10f))
++
++        patternLabel = makeSectionLabel(context, TeleLowercase.lc("Background pattern"))
++        root.addView(patternLabel, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 6f))
++
++        val patternRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++        }
++        patterns.forEachIndexed { idx, opt ->
++            Emoji.preloadEmoji(opt.emoji)
++            val tile = PatternTile(context, Emoji.getEmojiDrawable(opt.emoji), dark).apply {
++                setOnClickListener {
++                    selectedPatternIndex = idx
++                    refreshPreview()
++                }
++            }
++            patternTiles.add(tile)
++            patternRow.addView(
++                tile,
++                LayoutHelper.createLinear(54, 46, 0f, 0f, if (idx < patterns.lastIndex) 6f else 0f, 0f)
++            )
++        }
++        patternScroll = HorizontalScrollView(context).apply {
++            isHorizontalScrollBarEnabled = false
++            addView(patternRow, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++        }
++        root.addView(patternScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 0f, 6f))
++
++        val bothCheck = CheckBoxCell(context, CheckBoxCell.TYPE_CHECK_BOX_ROUND, 21, resourcesProvider).apply {
++            setText(TeleLowercase.lc("Apply to both day and night"), "", false, false)
++            setPadding(0, 0, 0, 0)
++            setOnClickListener {
++                applyBoth = !applyBoth
++                setChecked(applyBoth, true)
++                val vis = if (applyBoth) View.VISIBLE else View.GONE
++                secondaryBaseLabel.visibility = vis
++                secondaryBaseRow.visibility = vis
++                refreshPreview()
++            }
++        }
++        root.addView(bothCheck, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 46, 0f, 0f, 0f, 10f))
++
++        applyBtn = TextView(context).apply {
++            text = TeleLowercase.lc(if (editingMeta != null) "Save" else "Apply")
++            gravity = Gravity.CENTER
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Color.WHITE)
++            setOnClickListener {
++                val seed = seeds.getOrNull(selectedIndex) ?: return@setOnClickListener
++                val slug = patterns.getOrNull(selectedPatternIndex)?.slug ?: ""
++                val replaceKey = editingMeta?.themeKey
++                val replaceId = editingMeta?.accentId ?: -1
++                if (TeleConfig.MATERIAL_THEME.value) {
++                    TeleConfig.set(TeleConfig.MATERIAL_THEME, false)
++                    TeleHooks.onConfigChanged(TeleConfig.MATERIAL_THEME)
++                }
++                val applied = if (applyBoth) {
++                    val dTheme = StockThemeColors.themeFor(darkBaseKey)
++                    val lTheme = StockThemeColors.themeFor(lightBaseKey)
++                    if (dTheme != null && lTheme != null) {
++                        StockThemeColors.applyBoth(
++                            seed = seed,
++                            darkTheme = dTheme,
++                            lightTheme = lTheme,
++                            bgMode = bgMode,
++                            patternSlug = slug,
++                            seeds = seeds.toList(),
++                            selectedIndex = selectedIndex,
++                            sourceTag = sourceTag,
++                            replaceThemeKey = replaceKey,
++                            replaceAccentId = replaceId
++                        )
++                    } else {
++                        false
++                    }
++                } else {
++                    val target = StockThemeColors.themeFor(currentPrimaryKey()) ?: StockThemeColors.targetTheme()
++                    val generated = currentGenerated()
++                    if (target != null && generated != null) {
++                        StockThemeColors.apply(
++                            themeInfo = target,
++                            generated = generated,
++                            bgMode = bgMode,
++                            patternSlug = slug,
++                            seeds = seeds.toList(),
++                            selectedIndex = selectedIndex,
++                            sourceTag = sourceTag,
++                            replaceThemeKey = replaceKey,
++                            replaceAccentId = replaceId
++                        )
++                    } else {
++                        false
++                    }
++                }
++                if (applied) {
++                    fragment.parentLayout?.rebuildAllFragmentViews(false, false)
++                }
++                dismiss()
++            }
++        }
++        root.addView(applyBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48))
++
++        val scroll = ScrollView(context).apply {
++            isVerticalScrollBarEnabled = false
++            addView(root, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++        }
++        setCustomView(scroll)
++        activeSheet = WeakReference(this)
++        loadPatternThumbs()
++        loadInitialSeeds()
++    }
++
++    override fun dismiss() {
++        if (activeSheet?.get() === this) {
++            activeSheet = null
++        }
++        super.dismiss()
++    }
++
++    private fun loadPatternThumbs() {
++        Utilities.globalQueue.postRunnable {
++            val defaultBmp = runCatching {
++                SvgHelper.getBitmap(
++                    R.raw.default_pattern,
++                    AndroidUtilities.dp(120f),
++                    AndroidUtilities.dp(120f),
++                    Color.BLACK,
++                    AndroidUtilities.density
++                )
++            }.getOrNull()
++            if (defaultBmp != null) {
++                AndroidUtilities.runOnUIThread {
++                    if (!isShowing) return@runOnUIThread
++                    patternBitmaps[0] = defaultBmp
++                    patternTiles.getOrNull(0)?.setPattern(defaultBmp)
++                    if (selectedPatternIndex == 0) {
++                        refreshPreview()
++                    }
++                }
++            }
++        }
++        patterns.forEachIndexed { idx, opt ->
++            val ct = opt.chatTheme ?: return@forEachIndexed
++            ct.loadWallpaperThumb(opt.themeIndex) { pair ->
++                val bmp = pair?.second ?: return@loadWallpaperThumb
++                AndroidUtilities.runOnUIThread {
++                    if (!isShowing) return@runOnUIThread
++                    patternBitmaps[idx] = bmp
++                    patternTiles.getOrNull(idx)?.setPattern(bmp)
++                    if (selectedPatternIndex == idx) {
++                        refreshPreview()
++                    }
++                }
++            }
++        }
++    }
++
++    private fun currentPrimaryKey(): String = if (dark) darkBaseKey else lightBaseKey
++
++    private fun currentSecondaryKey(): String = if (dark) lightBaseKey else darkBaseKey
++
++    private fun makeSectionLabel(context: Context, text: String): TextView =
++        TextView(context).apply {
++            this.text = text
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_dialogTextGray2, resourcesProvider))
++        }
++
++    private fun makeActionChip(context: Context, label: String, onClick: () -> Unit): TextView =
++        TextView(context).apply {
++            text = label
++            gravity = Gravity.CENTER
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider))
++            background = GradientDrawable().apply {
++                cornerRadius = AndroidUtilities.dp(10f).toFloat()
++                setColor(ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider), 18))
++            }
++            setOnClickListener { onClick() }
++        }
++
++    private fun makeOptionChip(context: Context, label: String, onClick: () -> Unit): TextView =
++        TextView(context).apply {
++            text = label
++            gravity = Gravity.CENTER
++            maxLines = 1
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++            typeface = AndroidUtilities.bold()
++            setPadding(AndroidUtilities.dp(8f), 0, AndroidUtilities.dp(8f), 0)
++            setOnClickListener { onClick() }
++        }
++
++    private fun styleOptionChip(view: TextView, selected: Boolean, accent: Int) {
++        val textColor = Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider)
++        if (selected) {
++            view.setTextColor(accent)
++            view.background = GradientDrawable().apply {
++                cornerRadius = AndroidUtilities.dp(10f).toFloat()
++                setColor(ColorUtils.setAlphaComponent(accent, 34))
++                setStroke(AndroidUtilities.dp(1.25f).coerceAtLeast(1), ColorUtils.setAlphaComponent(accent, 140))
++            }
++        } else {
++            view.setTextColor(ColorUtils.setAlphaComponent(textColor, 180))
++            view.background = GradientDrawable().apply {
++                cornerRadius = AndroidUtilities.dp(10f).toFloat()
++                setColor(ColorUtils.setAlphaComponent(textColor, 14))
++            }
++        }
++    }
++
++    private fun themeDisplayName(key: String): String =
++        Theme.getTheme(key)?.getName() ?: key
++
++    private fun updateStatus() {
++        val base = if (applyBoth) {
++            "${themeDisplayName(currentPrimaryKey())} & ${themeDisplayName(currentSecondaryKey())}"
++        } else {
++            themeDisplayName(currentPrimaryKey())
++        }
++        statusView.text = TeleLowercase.lc(if (sourceTag.isNotEmpty()) "$base · $sourceTag" else base)
++    }
++
++    private fun loadInitialSeeds() {
++        val meta = editingMeta
++        if (meta != null && meta.seeds.isNotEmpty()) {
++            setSeeds(meta.seeds, meta.selectedIndex)
++            return
++        }
++        if (Build.VERSION.SDK_INT >= 31) {
++            loadSystemSeeds()
++        } else {
++            sourceTag = ""
++            setSeeds(listOf(0xFF2AABEE.toInt(), 0xFF7B61FF.toInt(), 0xFF2EB872.toInt(), 0xFFE56B6F.toInt()))
++        }
++    }
++
++    private fun loadSystemSeeds() {
++        val sys = MaterialPalette.systemSeeds()
++        if (sys.isNotEmpty()) {
++            sourceTag = "system palette"
++            setSeeds(sys)
++        } else {
++            sourceTag = ""
++            setSeeds(listOf(0xFF2AABEE.toInt(), 0xFF7B61FF.toInt(), 0xFF2EB872.toInt(), 0xFFE56B6F.toInt()))
++        }
++    }
++
++    private fun launchImagePicker() {
++        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
++            type = "image/*"
++            addCategory(Intent.CATEGORY_OPENABLE)
++        }
++        runCatching {
++            fragment.startActivityForResult(Intent.createChooser(intent, TeleLowercase.lc("Pick image")), REQUEST_PHOTO)
++        }
++    }
++
++    private fun onImagePicked(uri: android.net.Uri) {
++        val appContext = fragment.parentActivity?.applicationContext ?: return
++        statusView.text = TeleLowercase.lc("Extracting colors…")
++        Utilities.globalQueue.postRunnable {
++            val extracted = MaterialPalette.extractSeeds(appContext, uri, 4)
++            AndroidUtilities.runOnUIThread {
++                if (!isShowing) return@runOnUIThread
++                if (extracted.isEmpty()) {
++                    updateStatus()
++                    BulletinFactory.of(fragment).createErrorBulletin(TeleLowercase.lc("Couldn't read colors from image")).show()
++                } else {
++                    sourceTag = "image palette"
++                    setSeeds(extracted)
++                }
++            }
++        }
++    }
++
++    private fun setSeeds(list: List<Int>, initialIndex: Int = 0) {
++        seeds.clear()
++        seeds.addAll(list)
++        selectedIndex = initialIndex.coerceIn(0, (seeds.size - 1).coerceAtLeast(0))
++        rebuildSwatches()
++        refreshPreview()
++    }
++
++    private fun currentGenerated(): StockThemeColors.GeneratedAccent? {
++        val seed = seeds.getOrNull(selectedIndex) ?: return null
++        return StockThemeColors.generate(seed, dark)
++    }
++
++    private fun rebuildSwatches() {
++        val context = context
++        swatchesRow.removeAllViews()
++        for (i in seeds.indices) {
++            val generated = StockThemeColors.generate(seeds[i], dark)
++            val swatch = SwatchView(context, generated.accent, i == selectedIndex).apply {
++                setOnClickListener {
++                    selectedIndex = i
++                    rebuildSwatches()
++                    refreshPreview()
++                }
++            }
++            swatchesRow.addView(swatch, LayoutHelper.createLinear(42, 42, 6f, 2f, 6f, 2f))
++        }
++    }
++
++    private fun refreshPreview() {
++        val generated = currentGenerated() ?: return
++        val primaryKey = currentPrimaryKey()
++        val secondaryKey = currentSecondaryKey()
++        val showPatterns = bgMode != StockThemeColors.BackgroundMode.KEEP && patterns.size > 1
++        val patternVis = if (showPatterns) View.VISIBLE else View.GONE
++        patternLabel.visibility = patternVis
++        patternScroll.visibility = patternVis
++        val activePattern = if (bgMode != StockThemeColors.BackgroundMode.KEEP) {
++            patternBitmaps[selectedPatternIndex]
++        } else {
++            null
++        }
++        previewView.update(generated, bgMode, primaryKey, activePattern)
++        updateStatus()
++        for ((key, chip) in primaryBaseChips) {
++            styleOptionChip(chip, key == primaryKey, generated.accent)
++        }
++        for ((key, chip) in secondaryBaseChips) {
++            styleOptionChip(chip, key == secondaryKey, generated.accent)
++        }
++        for ((mode, chip) in bgChips) {
++            styleOptionChip(chip, mode == bgMode, generated.accent)
++        }
++        patternTiles.forEachIndexed { idx, tile ->
++            tile.updateStyle(idx == selectedPatternIndex, generated.accent)
++        }
++        applyBtn.background = GradientDrawable().apply {
++            cornerRadius = AndroidUtilities.dp(12f).toFloat()
++            setColor(generated.accent)
++        }
++        val onAccent = if (ColorUtils.calculateLuminance(generated.accent) > 0.45) Color.BLACK else Color.WHITE
++        applyBtn.setTextColor(onAccent)
++    }
++
++    private class PatternTile(
++        context: Context,
++        private val emojiDrawable: Drawable?,
++        private val dark: Boolean
++    ) : View(context) {
++        private var bitmap: Bitmap? = null
++        private var selected = false
++        private var accent = 0
++        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            style = Paint.Style.STROKE
++            strokeWidth = AndroidUtilities.dp(1.5f).toFloat()
++        }
++        private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++        private val rect = RectF()
++        private val srcRect = Rect()
++        private val dstRect = Rect()
++        private val clipPath = Path()
++        private val corner = AndroidUtilities.dp(10f).toFloat()
++
++        fun setPattern(bmp: Bitmap) {
++            bitmap = bmp
++            invalidate()
++        }
++
++        fun updateStyle(isSelected: Boolean, accentColor: Int) {
++            selected = isSelected
++            accent = accentColor
++            invalidate()
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            val w = width.toFloat()
++            val h = height.toFloat()
++            if (w <= 0f || h <= 0f) return
++            rect.set(0f, 0f, w, h)
++            bgPaint.color = if (selected) {
++                ColorUtils.setAlphaComponent(accent, 42)
++            } else if (dark) {
++                0x1AFFFFFF
++            } else {
++                0x12000000
++            }
++            canvas.drawRoundRect(rect, corner, corner, bgPaint)
++
++            val bmp = bitmap
++            if (bmp != null && !bmp.isRecycled) {
++                clipPath.reset()
++                clipPath.addRoundRect(rect, corner, corner, Path.Direction.CW)
++                canvas.save()
++                canvas.clipPath(clipPath)
++                bmpPaint.colorFilter = PorterDuffColorFilter(
++                    if (selected) accent else if (dark) Color.WHITE else Color.BLACK,
++                    PorterDuff.Mode.SRC_IN
++                )
++                bmpPaint.alpha = if (selected) 90 else 48
++                srcRect.set(0, 0, bmp.width, bmp.height)
++                dstRect.set(0, 0, width, height)
++                canvas.drawBitmap(bmp, srcRect, dstRect, bmpPaint)
++                canvas.restore()
++            }
++
++            if (emojiDrawable != null) {
++                val size = AndroidUtilities.dp(22f)
++                val left = (width - size) / 2
++                val top = (height - size) / 2
++                emojiDrawable.setBounds(left, top, left + size, top + size)
++                emojiDrawable.draw(canvas)
++            }
++
++            if (selected) {
++                val half = strokePaint.strokeWidth / 2f
++                rect.set(half, half, w - half, h - half)
++                strokePaint.color = accent
++                canvas.drawRoundRect(rect, corner, corner, strokePaint)
++            }
++        }
++    }
++
++    private class SwatchView(
++        context: Context,
++        private val color: Int,
++        private val selected: Boolean
++    ) : View(context) {
++        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            this.color = this@SwatchView.color
++        }
++        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            style = Paint.Style.STROKE
++            strokeWidth = AndroidUtilities.dp(2.5f).toFloat()
++            this.color = this@SwatchView.color
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            val cx = width / 2f
++            val cy = height / 2f
++            val outer = minOf(cx, cy) - AndroidUtilities.dp(2f)
++            if (selected) {
++                canvas.drawCircle(cx, cy, outer, ringPaint)
++                canvas.drawCircle(cx, cy, outer - AndroidUtilities.dp(5f), fillPaint)
++            } else {
++                canvas.drawCircle(cx, cy, outer - AndroidUtilities.dp(2f), fillPaint)
++            }
++        }
++    }
++
++    private class PreviewCard(context: Context) : FrameLayout(context) {
++        private var generated: StockThemeColors.GeneratedAccent? = null
++        private var bgMode = StockThemeColors.BackgroundMode.GENERATED
++        private var baseKey = StockThemeColors.KEY_NIGHT
++        private var patternBitmap: Bitmap? = null
++        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val patternPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++        private val bubbleInPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val bubbleOutPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val rect = RectF()
++        private val srcRect = Rect()
++        private val dstRect = Rect()
++        private val clipPath = Path()
++        private val corner = AndroidUtilities.dp(14f).toFloat()
++        private val bubbleCorner = AndroidUtilities.dp(12f).toFloat()
++
++        init {
++            setWillNotDraw(false)
++        }
++
++        fun update(
++            g: StockThemeColors.GeneratedAccent,
++            mode: StockThemeColors.BackgroundMode,
++            key: String,
++            pattern: Bitmap?
++        ) {
++            generated = g
++            bgMode = mode
++            baseKey = key
++            patternBitmap = pattern
++            bgPaint.shader = null
++            invalidate()
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            val g = generated ?: return
++            val w = width.toFloat()
++            val h = height.toFloat()
++            if (w <= 0f || h <= 0f) return
++
++            rect.set(0f, 0f, w, h)
++            val nightPatternMode = baseKey == StockThemeColors.KEY_NIGHT &&
++                (bgMode == StockThemeColors.BackgroundMode.GENERATED || bgMode == StockThemeColors.BackgroundMode.STANDARD)
++            when (bgMode) {
++                StockThemeColors.BackgroundMode.GENERATED -> {
++                    if (nightPatternMode) {
++                        bgPaint.shader = null
++                        bgPaint.color = 0xFF0A0A0C.toInt()
++                    } else {
++                        bgPaint.shader = LinearGradient(
++                            0f, 0f, w, h,
++                            intArrayOf(g.bg1, g.bg2, g.bg3, g.bg4),
++                            floatArrayOf(0f, 0.35f, 0.7f, 1f),
++                            Shader.TileMode.CLAMP
++                        )
++                    }
++                }
++                StockThemeColors.BackgroundMode.STANDARD -> {
++                    if (baseKey == StockThemeColors.KEY_CLASSIC) {
++                        bgPaint.shader = LinearGradient(
++                            0f, 0f, w, h,
++                            intArrayOf(0xFFDBDDBB.toInt(), 0xFF6BA587.toInt(), 0xFFD5D88D.toInt(), 0xFF88B884.toInt()),
++                            floatArrayOf(0f, 0.35f, 0.7f, 1f),
++                            Shader.TileMode.CLAMP
++                        )
++                    } else {
++                        bgPaint.shader = null
++                        bgPaint.color = when (baseKey) {
++                            StockThemeColors.KEY_NIGHT -> 0xFF0E0E10.toInt()
++                            StockThemeColors.KEY_DARK_BLUE -> 0xFF151E27.toInt()
++                            else -> 0xFFE6EBEF.toInt()
++                        }
++                    }
++                }
++                StockThemeColors.BackgroundMode.KEEP -> {
++                    bgPaint.shader = null
++                    val currentBg = Theme.getColor(Theme.key_chat_wallpaper)
++                    bgPaint.color = if (currentBg != 0) {
++                        currentBg
++                    } else if (g.dark) {
++                        0xFF151E27.toInt()
++                    } else {
++                        0xFFE6EBEF.toInt()
++                    }
++                }
++            }
++            canvas.drawRoundRect(rect, corner, corner, bgPaint)
++
++            val bmp = patternBitmap
++            if (bmp != null && !bmp.isRecycled && bgMode != StockThemeColors.BackgroundMode.KEEP) {
++                clipPath.reset()
++                clipPath.addRoundRect(rect, corner, corner, Path.Direction.CW)
++                canvas.save()
++                canvas.clipPath(clipPath)
++                patternPaint.colorFilter = PorterDuffColorFilter(
++                    if (g.dark) g.accent else Color.BLACK,
++                    PorterDuff.Mode.SRC_IN
++                )
++                patternPaint.alpha = when {
++                    nightPatternMode -> 150
++                    g.dark -> 64
++                    else -> 38
++                }
++                srcRect.set(0, 0, bmp.width, bmp.height)
++                val tileW = (h * bmp.width / bmp.height.coerceAtLeast(1)).toInt().coerceAtLeast(1)
++                var x = 0
++                while (x < width) {
++                    dstRect.set(x, 0, x + tileW, height)
++                    canvas.drawBitmap(bmp, srcRect, dstRect, patternPaint)
++                    x += tileW
++                }
++                canvas.restore()
++            }
++
++            val pad = AndroidUtilities.dp(12f).toFloat()
++            bubbleInPaint.color = when (baseKey) {
++                StockThemeColors.KEY_NIGHT -> 0xFF1F1F22.toInt()
++                StockThemeColors.KEY_DARK_BLUE -> 0xFF1F2A36.toInt()
++                else -> Color.WHITE
++            }
++            rect.set(pad, pad, w * 0.62f, pad + AndroidUtilities.dp(32f))
++            canvas.drawRoundRect(rect, bubbleCorner, bubbleCorner, bubbleInPaint)
++
++            accentPaint.color = g.accent
++            canvas.drawRoundRect(
++                RectF(pad + AndroidUtilities.dp(10f), pad + AndroidUtilities.dp(9f), pad + AndroidUtilities.dp(62f), pad + AndroidUtilities.dp(14f)),
++                AndroidUtilities.dp(3f).toFloat(), AndroidUtilities.dp(3f).toFloat(), accentPaint
++            )
++            textPaint.color = if (g.dark) 0x99FFFFFF.toInt() else 0x66000000
++            canvas.drawRoundRect(
++                RectF(pad + AndroidUtilities.dp(10f), pad + AndroidUtilities.dp(19f), w * 0.54f, pad + AndroidUtilities.dp(24f)),
++                AndroidUtilities.dp(3f).toFloat(), AndroidUtilities.dp(3f).toFloat(), textPaint
++            )
++
++            val outTop = h - pad - AndroidUtilities.dp(36f)
++            rect.set(w * 0.38f, outTop, w - pad, h - pad)
++            bubbleOutPaint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, g.bubble, g.bubble2, Shader.TileMode.CLAMP)
++            canvas.drawRoundRect(rect, bubbleCorner, bubbleCorner, bubbleOutPaint)
++
++            val onBubble = if (ColorUtils.calculateLuminance(g.bubble) > 0.45) 0xCC000000.toInt() else 0xE6FFFFFF.toInt()
++            textPaint.color = onBubble
++            canvas.drawRoundRect(
++                RectF(rect.left + AndroidUtilities.dp(12f), outTop + AndroidUtilities.dp(10f), rect.right - AndroidUtilities.dp(18f), outTop + AndroidUtilities.dp(15f)),
++                AndroidUtilities.dp(3f).toFloat(), AndroidUtilities.dp(3f).toFloat(), textPaint
++            )
++            canvas.drawRoundRect(
++                RectF(rect.left + AndroidUtilities.dp(12f), outTop + AndroidUtilities.dp(21f), rect.right - AndroidUtilities.dp(42f), outTop + AndroidUtilities.dp(26f)),
++                AndroidUtilities.dp(3f).toFloat(), AndroidUtilities.dp(3f).toFloat(), textPaint
++            )
++        }
++    }
++
++    companion object {
++        const val REQUEST_PHOTO = 7351
++        private var activeSheet: WeakReference<TeleStockThemeColorsSheet>? = null
++
++        @JvmStatic
++        fun show(fragment: BaseFragment) {
++            if (StockThemeColors.targetTheme() == null) return
++            TeleStockThemeColorsSheet(fragment).show()
++        }
++
++        @JvmStatic
++        fun edit(fragment: BaseFragment, themeInfo: Theme.ThemeInfo?, accentId: Int) {
++            val meta = StockThemeColors.loadMeta(themeInfo, accentId) ?: return
++            TeleStockThemeColorsSheet(fragment, meta).show()
++        }
++
++        @JvmStatic
++        fun onActivityResult(fragment: BaseFragment, requestCode: Int, resultCode: Int, data: Intent?): Boolean {
++            if (requestCode != REQUEST_PHOTO) return false
++            if (resultCode == Activity.RESULT_OK) {
++                val uri = data?.data
++                val sheet = activeSheet?.get()
++                if (uri != null && sheet != null && sheet.fragment === fragment) {
++                    sheet.onImagePicked(uri)
++                }
++            }
++            return true
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+index febd88efcb..dfa0044c3c 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+@@ -334,6 +334,10 @@ object TeleSearch {
+             section(1689, "Floating date calendar", "chats", TeleSettingsActivity.MODE_CHATS, "Long-press floating date for calendar"),
+             section(1690, "Chat calendar on long press", "chats", TeleSettingsActivity.MODE_CHATS, "Long-press floating date for calendar"),
+             section(1691, "Date pill calendar", "chats", TeleSettingsActivity.MODE_CHATS, "Long-press floating date for calendar"),
++            section(1692, "Generate stock theme colors", "interface", TeleSettingsActivity.MODE_INTERFACE),
++            section(1693, "Theme color generator", "interface", TeleSettingsActivity.MODE_INTERFACE, "Generate stock theme colors"),
++            section(1694, "Dynamic colors for stock themes", "interface", TeleSettingsActivity.MODE_INTERFACE, "Generate stock theme colors"),
++            section(1695, "Generate theme colors from image", "interface", TeleSettingsActivity.MODE_INTERFACE, "Generate stock theme colors"),
+             section(1275, "Hide bubble tails", "messages", TeleSettingsActivity.MODE_MESSAGES),
+             section(1276, "Bubble tails", "messages", TeleSettingsActivity.MODE_MESSAGES, "Hide bubble tails"),
+             section(1277, "Round bubble corners", "messages", TeleSettingsActivity.MODE_MESSAGES, "Hide bubble tails"),
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 5528991e9b..5fdf06f8e3 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1557,6 +1557,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Attach button on the left" to "Puts a separate glass attach button to the left of the message field and hides the paperclip inside it.",
+             "Emoji button above attach" to "Moves the emoji button above the left attach button to widen the message field.",
+             "Fonts" to "Choose custom fonts per UI role or import .ttf, .otf, and .ttc files.",
++            "Generate stock theme colors" to "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image.",
+         )
+ 
+         private fun toggle(title: String, item: Item<*>) = Row(TYPE_TOGGLE, title = title, subtitle = DESCRIPTIONS[title], item = item)
+@@ -1575,6 +1576,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 }
+                 rows.add(toggle("AMOLED black", TeleConfig.MATERIAL_AMOLED))
+             }
++            rows.add(toggle("Generate stock theme colors", TeleConfig.STOCK_THEME_COLORS))
+             rows.add(Row(TYPE_SHADOW))
+             return rows
+         }
+-- 
+2.54.0 (Apple Git-157)
+

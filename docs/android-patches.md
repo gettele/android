@@ -627,3 +627,15 @@ Adds a `tele → chats → Chat features` toggle (default off) so long-pressing 
 |---|
 | [`0388-feat-open-calendar-on-floating-date-long-press.patch`](../patches/android/0388-feat-open-calendar-on-floating-date-long-press.patch) |
 
+<a id="a032"></a>
+
+## A032 — Generate colors for standard Telegram themes
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele → interface → appearance` toggle (default off) that adds a Generate theme colors entry in Chat Settings to build native accents and 4-color gradient chat backgrounds for standard Telegram themes from the Android 12+ system palette or an image, with live preview.
+
+| patch |
+|---|
+| [`0389-feat-generate-colors-for-standard-themes-from-system.patch`](../patches/android/0389-feat-generate-colors-for-standard-themes-from-system.patch) |
+
