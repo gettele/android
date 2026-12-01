@@ -639,3 +639,15 @@ Adds a `tele → interface → appearance` toggle (default off) that adds a Gene
 |---|
 | [`0389-feat-generate-colors-for-standard-themes-from-system.patch`](../patches/android/0389-feat-generate-colors-for-standard-themes-from-system.patch) |
 
+<a id="a033"></a>
+
+## A033 — Enable News feed toggle and bottom bar tab
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele → interface → bottom bar` toggle (default off) that enables the News feed tab and channel News actions regardless of the `news_feed` app config, and exposes News as a selectable tab in the custom bottom bar editor.
+
+| patch |
+|---|
+| [`0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch`](../patches/android/0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch) |
+
