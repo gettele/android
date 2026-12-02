@@ -1,0 +1,780 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Wed, 2 Dec 2026 22:34:21 +0300
+Subject: [PATCH] feat: merge consecutive messages
+
+---
+ .../messenger/SendMessagesHelper.java         |   5 +
+ .../ui/Components/ChatActivityEnterView.java  |  21 +
+ .../src/main/java/tele/TeleConfig.kt          |   8 +
+ .../main/java/tele/helpers/MergeMessages.kt   | 477 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleBackup.kt  |   1 +
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  15 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  15 +
+ .../main/java/tele/ui/settings/TeleSearch.kt  |   9 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  70 +++
+ 9 files changed, 621 insertions(+)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index 09f3d326f9..e015448ef6 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -4519,6 +4519,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         if (tele.helpers.Calcmula.interceptText(currentAccount, sendMessageParams)) {
+             return;
+         }
++        if (tele.helpers.MergeMessages.interceptSend(currentAccount, sendMessageParams)) {
++            return;
++        }
+         final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
+                 sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
+         String message = sendMessageParams.message;
+@@ -12530,6 +12533,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         public ChatActivity.ReplyQuote replyQuote;
+         public SendMessageChatArguments sendMessageChatArguments;
+         public boolean invert_media;
++        public boolean tele_merge;
++        public long tele_mergeTopic;
+         @Deprecated // use SendMessageChatArguments
+         public String quick_reply_shortcut;
+         @Deprecated // use SendMessageChatArguments
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+index a7af2add44..d868a05e50 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+@@ -7883,6 +7883,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+         }
+ 
+         tele_addCalcmulaRaw(options, containsSendMessage);
++        tele_addMergeNew(options, containsSendMessage);
+         if (sendWithoutSoundButtonValue) {
+             options.add(teleSoundIcon(), teleSoundText(), () -> {
+                 sentFromPreview = System.currentTimeMillis();
+@@ -11728,6 +11729,24 @@ public class ChatActivityEnterView extends FrameLayout implements
+         }
+     }
+ 
++    private void tele_addMergeNew(ItemOptions options, boolean containsSendMessage) {
++        if (!containsSendMessage || audioToSend != null || messageEditText == null) {
++            return;
++        }
++        final String text = messageEditText.getText().toString();
++        if (text.isEmpty() || !tele.helpers.MergeMessages.canSendAsNew(currentAccount, dialog_id, parentFragment != null ? parentFragment.getTopicId() : 0)) {
++            return;
++        }
++        options.add(R.drawable.msg_send, tele.helpers.TeleLowercase.lc("Send as new message"), () -> {
++            tele.helpers.MergeMessages.armSendAsNew(currentAccount, dialog_id, text);
++            sentFromPreview = System.currentTimeMillis();
++            final boolean shownDialog = sendMessage();
++            dismissSendPreviewSent = !shownDialog;
++            AndroidUtilities.cancelRunOnUIThread(dismissSendPreview);
++            AndroidUtilities.runOnUIThread(dismissSendPreview, 500);
++        });
++    }
++
+     /** Calcmula: sends a "= ..." message as typed, without calculating it. */
+     private void tele_addCalcmulaRaw(ItemOptions options, boolean containsSendMessage) {
+         if (!containsSendMessage || messageEditText == null || !tele.helpers.Calcmula.rawAvailable(messageEditText.getText())) {
+@@ -12900,6 +12919,8 @@ public class ChatActivityEnterView extends FrameLayout implements
+                 params.payStars = payStars;
+                 params.monoForumPeer = getSendMonoForumPeerId();
+                 params.suggestionParams = getSendMessageSuggestionParams();
++                params.tele_merge = true;
++                params.tele_mergeTopic = parentFragment != null ? parentFragment.getTopicId() : 0;
+                 sendButton.setEffect(effectId = 0);
+                 applyStoryToSendMessageParams(params);
+                 params.invert_media = parentFragment != null && parentFragment.messagePreviewParams != null && parentFragment.messagePreviewParams.webpageTop;
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index 4bacfc6df0..043d7ab1e1 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -545,6 +545,14 @@ object TeleConfig {
+     @JvmField
+     val COMPOSER_AUTOINDENT = BoolItem("composer_autoindent", false)
+     @JvmField
++    val MERGE_MESSAGES = BoolItem("merge_messages", false)
++    @JvmField
++    val MERGE_WINDOW = StringItem("merge_window", "120")
++    @JvmField
++    val MERGE_SEPARATOR = StringItem("merge_separator", "blank")
++    @JvmField
++    val MERGE_SEPARATOR_CUSTOM = StringItem("merge_separator_custom", "")
++    @JvmField
+     val NO_SWIPE_TO_UNARCHIVE = BoolItem("no_swipe_to_unarchive", false)
+     @JvmField
+     val ATTACH_BUTTON_LEFT = BoolItem("attach_button_left", false)
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
+new file mode 100644
+index 0000000000..5dbb0ac8fc
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
+@@ -0,0 +1,477 @@
++package tele.helpers
++
++import android.os.Looper
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.ChatObject
++import org.telegram.messenger.DialogObject
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
++import org.telegram.messenger.SendMessageChatArguments
++import org.telegram.messenger.SendMessagesHelper
++import org.telegram.messenger.UserConfig
++import org.telegram.tgnet.ConnectionsManager
++import org.telegram.tgnet.SerializedData
++import org.telegram.tgnet.TLRPC
++import tele.TeleConfig
++
++object MergeMessages {
++    private const val MAX_SEPARATOR = 64
++    private const val MAX_ENTITIES = 100
++    private const val ARMED_LIFETIME = 3000L
++
++    private data class ThreadKey(val account: Int, val dialogId: Long, val topicId: Long)
++    private data class MessageKey(val account: Int, val dialogId: Long, val messageId: Int)
++    private data class Armed(val text: String, val time: Long)
++
++    private class Part(
++        val separator: String,
++        val text: String,
++        val entities: ArrayList<TLRPC.MessageEntity>
++    )
++
++    private class Chain(
++        val key: ThreadKey,
++        val dialogId: Long,
++        val topicId: Long,
++        val messageId: Int,
++        val baseText: String,
++        val baseEntities: ArrayList<TLRPC.MessageEntity>,
++        val topicRoot: MessageObject?,
++        val chatArguments: SendMessageChatArguments?,
++        var length: Int,
++        var entityCount: Int
++    ) {
++        val parts = ArrayList<Part>()
++        var sending = false
++        var included = 0
++        var delivered = 0
++
++        val account: Int
++            get() = key.account
++    }
++
++    private class Combined(
++        val text: String,
++        val entities: ArrayList<TLRPC.MessageEntity>
++    )
++
++    private val chains = HashMap<ThreadKey, Chain>()
++    private val lastPartAt = HashMap<MessageKey, Int>()
++    private val armed = HashMap<ThreadKey, Armed>()
++
++    @JvmStatic
++    fun enabled(): Boolean = TeleConfig.MERGE_MESSAGES.value
++
++    @JvmStatic
++    fun windowSeconds(): Int = when (TeleConfig.MERGE_WINDOW.value) {
++        "30" -> 30
++        "60" -> 60
++        "300" -> 300
++        "600" -> 600
++        else -> 120
++    }
++
++    @JvmStatic
++    fun windowLabel(): String = when (windowSeconds()) {
++        30 -> TeleLowercase.lc("30 seconds")
++        60 -> TeleLowercase.lc("1 minute")
++        120 -> TeleLowercase.lc("2 minutes")
++        300 -> TeleLowercase.lc("5 minutes")
++        else -> TeleLowercase.lc("10 minutes")
++    }
++
++    @JvmStatic
++    fun separatorKind(): String = when (TeleConfig.MERGE_SEPARATOR.value) {
++        "newline", "space", "custom" -> TeleConfig.MERGE_SEPARATOR.value
++        else -> "blank"
++    }
++
++    @JvmStatic
++    fun customSeparator(): String = TeleConfig.MERGE_SEPARATOR_CUSTOM.value.take(MAX_SEPARATOR)
++
++    @JvmStatic
++    fun isCustomSeparator(): Boolean = separatorKind() == "custom"
++
++    @JvmStatic
++    fun separator(): String = when (separatorKind()) {
++        "newline" -> "\n"
++        "space" -> " "
++        "custom" -> customSeparator()
++        else -> "\n\n"
++    }
++
++    @JvmStatic
++    fun separatorLabel(): String = when (separatorKind()) {
++        "newline" -> TeleLowercase.lc("New line")
++        "space" -> TeleLowercase.lc("Space")
++        "custom" -> {
++            val shown = customSeparator().replace('\n', ' ').trim()
++            if (shown.isEmpty()) TeleLowercase.lc("Custom separator") else "\u201C$shown\u201D"
++        }
++        else -> TeleLowercase.lc("Blank line")
++    }
++
++    @JvmStatic
++    fun normalize() {
++        if (TeleConfig.MERGE_WINDOW.value !in setOf("30", "60", "120", "300", "600")) {
++            TeleConfig.set(TeleConfig.MERGE_WINDOW, "120")
++        }
++        if (TeleConfig.MERGE_SEPARATOR.value !in setOf("blank", "newline", "space", "custom")) {
++            TeleConfig.set(TeleConfig.MERGE_SEPARATOR, "blank")
++        }
++        val custom = TeleConfig.MERGE_SEPARATOR_CUSTOM.value
++        if (custom.length > MAX_SEPARATOR) {
++            TeleConfig.set(TeleConfig.MERGE_SEPARATOR_CUSTOM, custom.take(MAX_SEPARATOR))
++        }
++    }
++
++    @JvmStatic
++    fun armSendAsNew(account: Int, dialogId: Long, text: String) {
++        armed[ThreadKey(account, dialogId, 0L)] = Armed(text, System.currentTimeMillis())
++    }
++
++    @JvmStatic
++    fun canSendAsNew(account: Int, dialogId: Long, topicId: Long): Boolean {
++        if (!enabled()) return false
++        val target = lastMessage(account, dialogId) ?: return false
++        if (!peerAllowed(account, dialogId)) return false
++        if (!topicMatches(account, dialogId, target, topicId)) return false
++        if (!authorMatches(account, dialogId, target)) return false
++        if (!withinWindow(account, target)) return false
++        return editable(account, dialogId, target)
++    }
++
++    @JvmStatic
++    fun interceptSend(account: Int, params: SendMessagesHelper.SendMessageParams): Boolean {
++        if (!enabled() || !params.tele_merge) return false
++        if (Looper.myLooper() != Looper.getMainLooper()) return false
++        val text = params.message ?: return false
++        if (armedNoMerge(account, params.peer, text)) return false
++        if (!paramsAllowed(account, params)) return false
++        if (!peerAllowed(account, params.peer)) return false
++        val key = ThreadKey(account, params.peer, params.tele_mergeTopic)
++        val chain = chains[key]
++        if (chain != null) {
++            val separator = separator()
++            val entities = copyEntities(params.entities)
++            val length = chain.length + separator.length + text.length
++            val entityCount = chain.entityCount + entities.size
++            if (length > MessagesController.getInstance(account).maxMessageLength ||
++                entityCount > MAX_ENTITIES) {
++                return false
++            }
++            chain.parts.add(Part(separator, text, entities))
++            chain.length = length
++            chain.entityCount = entityCount
++            lastPartAt[MessageKey(account, chain.dialogId, chain.messageId)] = now(account)
++            TypedEmoji.count(text, params.entities)
++            if (!chain.sending) startEdit(chain)
++            return true
++        }
++        val target = lastMessage(account, params.peer) ?: return false
++        if (!topicMatches(account, params.peer, target, params.tele_mergeTopic)) return false
++        if (!authorMatches(account, params.peer, target)) return false
++        if (!withinWindow(account, target)) return false
++        if (!editable(account, params.peer, target)) return false
++        val owner = target.messageOwner ?: return false
++        val base = owner.message
++        if (base.isNullOrEmpty()) return false
++        val separator = separator()
++        val entities = copyEntities(params.entities)
++        val length = base.length + separator.length + text.length
++        val entityCount = (owner.entities?.size ?: 0) + entities.size
++        if (length > MessagesController.getInstance(account).maxMessageLength ||
++            entityCount > MAX_ENTITIES) {
++            return false
++        }
++        val created = Chain(
++            key = key,
++            dialogId = params.peer,
++            topicId = params.tele_mergeTopic,
++            messageId = target.id,
++            baseText = base,
++            baseEntities = copyEntities(owner.entities),
++            topicRoot = params.replyToTopMsg,
++            chatArguments = params.sendMessageChatArguments,
++            length = length,
++            entityCount = entityCount
++        )
++        created.parts.add(Part(separator, text, entities))
++        chains[key] = created
++        lastPartAt[MessageKey(account, params.peer, target.id)] = now(account)
++        TypedEmoji.count(text, params.entities)
++        startEdit(created)
++        return true
++    }
++
++    private fun now(account: Int): Int = ConnectionsManager.getInstance(account).currentTime
++
++    private fun lastMessage(account: Int, dialogId: Long): MessageObject? {
++        val list = MessagesController.getInstance(account).dialogMessage.get(dialogId) ?: return null
++        var result: MessageObject? = null
++        for (message in list) {
++            if (message == null) continue
++            if (result == null || message.id > result.id) result = message
++        }
++        return result
++    }
++
++    private fun findMessage(account: Int, dialogId: Long, messageId: Int): MessageObject? {
++        val list = MessagesController.getInstance(account).dialogMessage.get(dialogId) ?: return null
++        for (message in list) {
++            if (message != null && message.id == messageId) return message
++        }
++        return null
++    }
++
++    private fun peerAllowed(account: Int, dialogId: Long): Boolean {
++        if (dialogId == 0L || DialogObject.isEncryptedDialog(dialogId)) return false
++        val selfId = UserConfig.getInstance(account).clientUserId
++        if (dialogId == selfId) return true
++        if (PrivacyRules.ghostSchedule(account, dialogId)) return false
++        val controller = MessagesController.getInstance(account)
++        if (dialogId > 0) {
++            val user = controller.getUser(dialogId) ?: return false
++            return !user.bot && !user.support && !user.deleted
++        }
++        val chat = controller.getChat(-dialogId) ?: return false
++        if (chat.left || chat.kicked) return false
++        if (ChatObject.isMonoForum(chat)) return false
++        if (ChatObject.isChannel(chat) && !chat.megagroup) return false
++        return true
++    }
++
++    private fun topicMatches(account: Int, dialogId: Long, message: MessageObject, topicId: Long): Boolean {
++        val controller = MessagesController.getInstance(account)
++        val chat = if (dialogId < 0) controller.getChat(-dialogId) else null
++        val expected = if (chat != null && ChatObject.isForum(chat)) {
++            if (topicId != 0L) topicId else 1L
++        } else {
++            if (topicId != 0L) return false
++            0L
++        }
++        return message.getTopicId() == expected
++    }
++
++    private fun authorMatches(account: Int, dialogId: Long, message: MessageObject): Boolean {
++        val owner = message.messageOwner ?: return false
++        if (!owner.out) return false
++        val selfId = UserConfig.getInstance(account).clientUserId
++        if (dialogId == selfId) return true
++        val controller = MessagesController.getInstance(account)
++        val chat = if (dialogId < 0) controller.getChat(-dialogId) else null
++        val expected = if (chat != null) {
++            ChatObject.getSendAsPeerId(chat, controller.getChatFull(-dialogId), true)
++        } else {
++            selfId
++        }
++        return MessageObject.getPeerId(owner.from_id) == expected
++    }
++
++    private fun withinWindow(account: Int, message: MessageObject): Boolean {
++        val key = MessageKey(account, message.dialogId, message.id)
++        val from = maxOf(message.messageOwner?.date ?: 0, lastPartAt[key] ?: 0)
++        return now(account) - from <= windowSeconds()
++    }
++
++    private fun editable(account: Int, dialogId: Long, message: MessageObject): Boolean {
++        val owner = message.messageOwner ?: return false
++        if (message.scheduled || message.isEphemeral()) return false
++        if (owner.send_state != MessageObject.MESSAGE_SEND_STATE_SENT) return false
++        if (owner.id <= 0) return false
++        if (owner.action != null) return false
++        if (owner.message.isNullOrEmpty()) return false
++        if (owner.rich_message != null) return false
++        if (owner.fwd_from != null || owner.via_bot_id != 0L) return false
++        if (owner.reply_markup != null) return false
++        if (owner.suggested_post != null) return false
++        val media = owner.media
++        if (media != null && media !is TLRPC.TL_messageMediaEmpty && media !is TLRPC.TL_messageMediaWebPage) {
++            return false
++        }
++        val controller = MessagesController.getInstance(account)
++        val chat = if (dialogId < 0) controller.getChat(-dialogId) else null
++        return message.canEditMessage(chat)
++    }
++
++    private fun paramsAllowed(account: Int, params: SendMessagesHelper.SendMessageParams): Boolean {
++        if (params.message.isNullOrEmpty()) return false
++        if (params.caption != null) return false
++        if (params.photo != null || params.document != null || params.game != null || params.poll != null ||
++            params.todo != null || params.invoice != null || params.location != null) return false
++        if (params.user != null || params.path != null || params.cover != null || params.pollSendParams != null) return false
++        if (params.mediaWebPage != null || params.webPage != null) return false
++        if (params.richMessage != null) return false
++        if (params.replyMarkup != null || params.replyQuote != null) return false
++        if (params.replyToStoryItem != null || params.sendingStory != null) return false
++        if (params.retryMessageObject != null) return false
++        if (params.scheduleDate != 0 || params.scheduleRepeatPeriod != 0 || params.ttl != 0) return false
++        if (!params.notify) return false
++        if (params.quick_reply_shortcut != null || params.quick_reply_shortcut_id != 0) return false
++        if (params.effect_id != 0L) return false
++        if (params.stars != 0L || params.payStars != 0L) return false
++        if (params.monoForumPeer != 0L) return false
++        if (params.suggestionParams != null) return false
++        if (params.invert_media || params.hasMediaSpoilers) return false
++        if (params.dice_stake != 0L) return false
++        if (params.ephemeralReceiverBotId != 0L) return false
++        val arguments = params.sendMessageChatArguments
++        if (arguments != null && arguments.welcomeMessageChatId != 0L) return false
++        if (params.params != null && params.params.containsKey("groupId")) return false
++        if (params.replyToMsg != null) return false
++        if (params.replyToTopMsg != null) {
++            val topic = params.tele_mergeTopic
++            if (topic == 0L || params.replyToTopMsg.id.toLong() != topic) return false
++        }
++        val text = params.message ?: return false
++        val trimmed = text.trim()
++        if (trimmed.isEmpty() || trimmed.startsWith("/")) return false
++        return MessagesController.getInstance(account).getSendPaidMessagesStars(params.peer) <= 0
++    }
++
++    private fun copyEntity(entity: TLRPC.MessageEntity): TLRPC.MessageEntity? {
++        return try {
++            val data = SerializedData(entity.objectSize)
++            try {
++                entity.serializeToStream(data)
++                val stream = SerializedData(data.toByteArray())
++                try {
++                    TLRPC.MessageEntity.TLdeserialize(stream, stream.readInt32(false), false)
++                } finally {
++                    stream.cleanup()
++                }
++            } finally {
++                data.cleanup()
++            }
++        } catch (e: Exception) {
++            FileLog.e(e)
++            null
++        }
++    }
++
++    private fun copyEntities(source: List<TLRPC.MessageEntity>?): ArrayList<TLRPC.MessageEntity> {
++        val result = ArrayList<TLRPC.MessageEntity>()
++        if (source == null) return result
++        for (entity in source) {
++            copyEntity(entity)?.let { result.add(it) }
++        }
++        return result
++    }
++
++    private fun combined(chain: Chain): Combined {
++        val builder = StringBuilder(chain.baseText)
++        val entities = ArrayList<TLRPC.MessageEntity>(chain.entityCount)
++        entities.addAll(chain.baseEntities)
++        for (part in chain.parts) {
++            builder.append(part.separator)
++            val start = builder.length
++            for (entity in part.entities) {
++                val copy = copyEntity(entity) ?: continue
++                copy.offset += start
++                entities.add(copy)
++            }
++            builder.append(part.text)
++        }
++        return Combined(builder.toString(), entities)
++    }
++
++    private fun startEdit(chain: Chain) {
++        chain.sending = true
++        chain.included = chain.parts.size
++        val combined = combined(chain)
++        val account = chain.account
++        val controller = MessagesController.getInstance(account)
++        val request = TLRPC.TL_messages_editMessage()
++        request.peer = controller.getInputPeer(chain.dialogId)
++        request.id = chain.messageId
++        request.message = combined.text
++        request.flags = request.flags or 2048
++        request.entities = combined.entities
++        request.flags = request.flags or 8
++        val target = findMessage(account, chain.dialogId, chain.messageId)
++        val owner = target?.messageOwner
++        if (owner != null) {
++            request.invert_media = owner.invert_media
++            val media = owner.media
++            val webpage = if (media is TLRPC.TL_messageMediaWebPage) media.webpage else null
++            if (webpage != null && !webpage.url.isNullOrEmpty()) {
++                val input = TLRPC.TL_inputMediaWebPage()
++                input.url = webpage.url
++                input.force_large_media = media.force_large_media
++                input.force_small_media = media.force_small_media
++                request.media = input
++                request.flags = request.flags or 16384
++            } else {
++                request.no_webpage = true
++            }
++        } else {
++            request.no_webpage = true
++        }
++        val key = chain.key
++        ConnectionsManager.getInstance(account).sendRequest(request) { response, error ->
++            val updates = if (error == null) response as? TLRPC.Updates else null
++            if (updates != null) {
++                MessagesController.getInstance(account).processUpdates(updates, false)
++            }
++            AndroidUtilities.runOnUIThread {
++                onEditFinished(key, updates != null)
++            }
++        }
++    }
++
++    private fun onEditFinished(key: ThreadKey, success: Boolean) {
++        val chain = chains[key] ?: return
++        chain.sending = false
++        if (!success) {
++            chains.remove(key)
++            flush(chain, chain.parts.drop(chain.delivered))
++            return
++        }
++        chain.delivered = chain.included
++        val pending = ArrayList<Part>()
++        for (i in chain.delivered until chain.parts.size) {
++            pending.add(chain.parts[i])
++        }
++        if (pending.isEmpty()) {
++            chains.remove(key)
++            return
++        }
++        val target = findMessage(chain.account, chain.dialogId, chain.messageId)
++        val last = lastMessage(chain.account, chain.dialogId)
++        val stillLast = target != null && last != null && last.id == chain.messageId
++        if (stillLast && editable(chain.account, chain.dialogId, target)) {
++            startEdit(chain)
++        } else {
++            chains.remove(key)
++            flush(chain, pending)
++        }
++    }
++
++    private fun flush(chain: Chain, parts: List<Part>) {
++        if (parts.isEmpty()) return
++        val helper = SendMessagesHelper.getInstance(chain.account)
++        for (part in parts) {
++            val params = SendMessagesHelper.SendMessageParams()
++            params.message = part.text
++            params.peer = chain.dialogId
++            params.entities = if (part.entities.isEmpty()) null else part.entities
++            params.notify = true
++            params.searchLinks = true
++            params.replyToTopMsg = chain.topicRoot
++            params.sendMessageChatArguments = chain.chatArguments
++            params.tele_merge = false
++            helper.sendMessage(params)
++        }
++    }
++
++    private fun armedNoMerge(account: Int, dialogId: Long, text: String): Boolean {
++        val key = ThreadKey(account, dialogId, 0L)
++        val entry = armed[key] ?: return false
++        if (System.currentTimeMillis() - entry.time > ARMED_LIFETIME) {
++            armed.remove(key)
++            return false
++        }
++        return entry.text.contains(text) || text.contains(entry.text)
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt b/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
+index a94bd37566..bfa5c24ff4 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
+@@ -91,6 +91,7 @@ object TeleBackup {
+             TeleHooks.onConfigChanged(item)
+             applied++
+         }
++        MergeMessages.normalize()
+         return applied
+     }
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index e6a83bf995..8b3c652dfb 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1885,5 +1885,20 @@ object TeleTextRu {
+         "Couldn't read colors from image" to "Не удалось прочитать цвета из картинки",
+         "Remove generated theme" to "Удалить сгенерированную тему",
+         "Remove this generated color theme from the list?" to "Убрать эту сгенерированную цветовую тему из списка?",
++        "Merge consecutive messages" to "Объединять сообщения подряд",
++        "A new message is added to your last one by editing it, so it doesn't notify." to "Новое сообщение дописывается в ваше последнее через редактирование, поэтому уведомления не будет.",
++        "Merge within" to "Объединять в течение",
++        "Counted from the last added part." to "Отсчитывается от последней добавленной части.",
++        "30 seconds" to "30 секунд",
++        "1 minute" to "1 минута",
++        "2 minutes" to "2 минуты",
++        "5 minutes" to "5 минут",
++        "10 minutes" to "10 минут",
++        "Blank line" to "Пустая строка",
++        "New line" to "Новая строка",
++        "Space" to "Пробел",
++        "Custom separator" to "Свой разделитель",
++        "Send as new message" to "Отправить новым сообщением",
++        "Between your last message and the new one. Up to 64 characters." to "Между вашим последним сообщением и новым. До 64 символов.",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index d8bc4514ab..2950c24ed2 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1885,5 +1885,20 @@ object TeleTextUk {
+         "Couldn't read colors from image" to "Не вдалося зчитати кольори із зображення",
+         "Remove generated theme" to "Видалити згенеровану тему",
+         "Remove this generated color theme from the list?" to "Прибрати цю згенеровану колірну тему зі списку?",
++        "Merge consecutive messages" to "Об'єднувати повідомлення поспіль",
++        "A new message is added to your last one by editing it, so it doesn't notify." to "Нове повідомлення дописується до вашого останнього через редагування, тож сповіщення не буде.",
++        "Merge within" to "Об'єднувати протягом",
++        "Counted from the last added part." to "Відлічується від останньої доданої частини.",
++        "30 seconds" to "30 секунд",
++        "1 minute" to "1 хвилина",
++        "2 minutes" to "2 хвилини",
++        "5 minutes" to "5 хвилин",
++        "10 minutes" to "10 хвилин",
++        "Blank line" to "Порожній рядок",
++        "New line" to "Новий рядок",
++        "Space" to "Пробіл",
++        "Custom separator" to "Власний роздільник",
++        "Send as new message" to "Надіслати новим повідомленням",
++        "Between your last message and the new one. Up to 64 characters." to "Між вашим останнім повідомленням і новим. До 64 символів.",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+index fc71695b46..3793b3003d 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+@@ -141,6 +141,15 @@ object TeleSearch {
+             ProfileActivity.SearchAdapter.SearchResult(1612, lc("Link rewrite rules"), icon) { fragment.presentFragment(TeleRulesActivity()) },
+             section(1613, "Disable link previews", "messages", TeleSettingsActivity.MODE_MESSAGES),
+             section(1614, "Automatic link previews", "messages", TeleSettingsActivity.MODE_MESSAGES),
++            section(1702, "Edit your last message", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge consecutive messages"),
++            section(1703, "Combine messages", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge consecutive messages"),
++            section(1704, "Join messages", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge consecutive messages"),
++            section(1705, "Append to your last message", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge consecutive messages"),
++            section(1706, "Delimiter", "messages", TeleSettingsActivity.MODE_MESSAGES, "Separator"),
++            section(1707, "New line", "messages", TeleSettingsActivity.MODE_MESSAGES, "Separator"),
++            section(1708, "Space", "messages", TeleSettingsActivity.MODE_MESSAGES, "Separator"),
++            section(1709, "Time window", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge within"),
++            section(1710, "Minutes", "messages", TeleSettingsActivity.MODE_MESSAGES, "Merge within"),
+ 
+             section(GUID_PRIVACY, "tele privacy", "privacy", TeleSettingsActivity.MODE_PRIVACY),
+             section(GUID_PRIVACY + 1, "Hide stories", "privacy", TeleSettingsActivity.MODE_PRIVACY),
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index f8e409e565..cf3f09d26e 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -323,6 +323,58 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         showDialog(builder.create())
+     }
+ 
++    private fun chooseMergeWindow() {
++        val activity = parentActivity ?: return
++        val values = arrayOf("30", "60", "120", "300", "600")
++        val labels = arrayOf(lc("30 seconds"), lc("1 minute"), lc("2 minutes"), lc("5 minutes"), lc("10 minutes"))
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Merge within"))
++        builder.setMessage(lc("Counted from the last added part."))
++        builder.setItems(labels) { _, which ->
++            setValue(TeleConfig.MERGE_WINDOW, values[which])
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
++    private fun chooseMergeSeparator() {
++        val activity = parentActivity ?: return
++        val values = arrayOf("blank", "newline", "space", "custom")
++        val labels = arrayOf(lc("Blank line"), lc("New line"), lc("Space"), lc("Custom separator"))
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Separator"))
++        builder.setItems(labels) { _, which ->
++            if (which == 3) {
++                setValue(TeleConfig.MERGE_SEPARATOR, "custom")
++                AndroidUtilities.runOnUIThread { editMergeCustomSeparator() }
++            } else {
++                setValue(TeleConfig.MERGE_SEPARATOR, values[which])
++                refresh()
++            }
++        }
++        showDialog(builder.create())
++    }
++
++    private fun editMergeCustomSeparator() {
++        val activity = parentActivity ?: return
++        val input = dialogInput(activity, TeleConfig.MERGE_SEPARATOR_CUSTOM.value)
++        input.filters = arrayOf(android.text.InputFilter.LengthFilter(64))
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Custom separator"))
++        builder.setMessage(lc("Between your last message and the new one. Up to 64 characters."))
++        val box = FrameLayout(activity)
++        box.setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(4f), AndroidUtilities.dp(24f), 0)
++        box.addView(input, FrameLayout.LayoutParams(-1, AndroidUtilities.dp(44f)))
++        builder.setView(box)
++        builder.setPositiveButton(LocaleController.getString(R.string.OK)) { _, _ ->
++            setValue(TeleConfig.MERGE_SEPARATOR, "custom")
++            setValue(TeleConfig.MERGE_SEPARATOR_CUSTOM, input.text.toString())
++            refresh()
++        }
++        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++        showDialog(builder.create())
++    }
++
+     private fun chooseDeletedMarker() {
+         val activity = parentActivity ?: return
+         val values = arrayOf("fade", "text", "icon")
+@@ -893,6 +945,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             row.type == TYPE_VALUE && row.item == TeleConfig.MATERIAL_SOURCE -> chooseMaterialSource()
+             row.type == TYPE_VALUE && row.item == TeleConfig.MATERIAL_SEED -> openMaterialColorPicker()
+             row.type == TYPE_VALUE && row.item == TeleConfig.SILENT_VIDEO_AS -> chooseSilentVideoAs()
++            row.type == TYPE_VALUE && row.item == TeleConfig.MERGE_WINDOW -> chooseMergeWindow()
++            row.type == TYPE_VALUE && row.item == TeleConfig.MERGE_SEPARATOR -> chooseMergeSeparator()
++            row.type == TYPE_VALUE && row.item == TeleConfig.MERGE_SEPARATOR_CUSTOM -> editMergeCustomSeparator()
+             row.type == TYPE_VALUE && row.item == TeleConfig.DELETED_MARKER -> chooseDeletedMarker()
+             row.type == TYPE_VALUE && row.item == TeleConfig.DELETED_RETENTION -> chooseDeletedRetention()
+             row.type == TYPE_VALUE && row.item == TeleConfig.MAP_SERVICE -> chooseMapService()
+@@ -1554,6 +1609,8 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Wrap selected text in quotes and brackets" to "Typing a quote, bracket, backtick or ** around a selection wraps it, and the same key takes the markers off again.",
+             "Close brackets and quotes as you type" to "An opening bracket or quote adds its pair, a typed closing one steps over it, three backticks open a code block, and backspace removes an untouched pair at once.",
+             "Keep indentation on a new line" to "A new line starts with the leading spaces or tabs of the line you were on.",
++            "Merge consecutive messages" to "A new message is added to your last one by editing it, so it doesn't notify.",
++            "Merge within" to "Counted from the last added part.",
+             "Material theme" to "Material 3 colors from the system palette, a color or a photo.",
+             "Material colors" to "Where the colors come from.",
+             "Custom color" to "The color the light and dark themes are built from.",
+@@ -1569,6 +1626,17 @@ class TeleSettingsActivity @JvmOverloads constructor(
+ 
+         private fun toggle(title: String, item: Item<*>) = Row(TYPE_TOGGLE, title = title, subtitle = DESCRIPTIONS[title], item = item)
+ 
++        private fun mergeRows(all: Boolean): Array<Row> {
++            if (!all && !TeleConfig.MERGE_MESSAGES.value) return emptyArray()
++            return arrayOf(
++                Row(TYPE_VALUE, "Merge within", subtitle = DESCRIPTIONS["Merge within"], value = tele.helpers.MergeMessages.windowLabel(), item = TeleConfig.MERGE_WINDOW),
++                Row(TYPE_VALUE, "Separator", value = tele.helpers.MergeMessages.separatorLabel(), item = TeleConfig.MERGE_SEPARATOR),
++                *(if (all || tele.helpers.MergeMessages.isCustomSeparator()) arrayOf(
++                    Row(TYPE_VALUE, "Custom separator", value = tele.helpers.MergeMessages.separatorLabel(), item = TeleConfig.MERGE_SEPARATOR_CUSTOM)
++                ) else emptyArray<Row>())
++            )
++        }
++
+         private fun materialRows(): List<Row> {
+             val rows = mutableListOf(
+                 Row(TYPE_HEADER, "Appearance"),
+@@ -1958,6 +2026,8 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 toggle("Keep indentation on a new line", TeleConfig.COMPOSER_AUTOINDENT),
+                 toggle("Attach button on the left", TeleConfig.ATTACH_BUTTON_LEFT),
+                 toggle("Emoji button above attach", TeleConfig.EMOJI_ABOVE_ATTACH),
++                toggle("Merge consecutive messages", TeleConfig.MERGE_MESSAGES),
++                *mergeRows(all),
+                 Row(TYPE_SHADOW)
+             )
+             MODE_SENDING -> listOf(

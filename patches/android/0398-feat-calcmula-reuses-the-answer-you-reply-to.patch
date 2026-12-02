@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Wed, 2 Dec 2026 22:15:23 +0300
+Subject: [PATCH] feat: calcmula reuses the answer you reply to
+
+---
+ .../messenger/SendMessagesHelper.java         |   2 +-
+ .../java/org/telegram/ui/ChatActivity.java    |   2 +-
+ .../ui/Components/ChatActivityEnterView.java  |   3 +
+ .../src/main/java/tele/helpers/Calcmula.kt    | 162 +++++++++++++++++-
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   1 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   1 +
+ .../src/main/java/tele/ui/CalcmulaPreview.kt  |  24 ++-
+ 7 files changed, 176 insertions(+), 19 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index 41d89ef1d1..09f3d326f9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -11066,7 +11066,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         final long forcedPollGroupId = pollSendParams != null ? pollSendParams.groupId : 0;
+         final boolean forceDisableCheckSentMedia = forcedPollGroupId != 0;
+         final boolean groupMediaFinal = groupMedia;
+-        tele.helpers.Calcmula.postMedia(accountInstance.getCurrentAccount(), mediaSendQueue, media, editingMessageObject, () -> {
++        tele.helpers.Calcmula.postMedia(accountInstance.getCurrentAccount(), mediaSendQueue, media, editingMessageObject, replyToMsg, quote, () -> {
+             long beginTime = System.currentTimeMillis();
+             HashMap<SendingMediaInfo, MediaSendPrepareWorker> workers;
+             int count = media.size();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index 2dfef52686..c119f6113e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -991,7 +991,7 @@ public class ChatActivity extends BaseFragment implements
+     private long teleEditDraftId;
+     private tele.helpers.DraftEditing teleDraftEditing;
+     private tele.ui.TeleDraftEditBar tele_draftEditBar;
+-    private tele.ui.CalcmulaPreview tele_calcmulaPreview;
++    public tele.ui.CalcmulaPreview tele_calcmulaPreview;
+     private tele.helpers.ChatSearch.Session tele_search;
+     private boolean premiumInvoiceBot;
+     private boolean showScrollToMessageError;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+index e68ea2884a..a7af2add44 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
+@@ -11629,6 +11629,9 @@ public class ChatActivityEnterView extends FrameLayout implements
+         TL_stories.StoryItem storyItem = delegate != null ? delegate.getReplyToStory() : null;
+         MediaController.getInstance().setReplyingMessage(messageObject, getThreadMessage(), storyItem);
+         updateFieldHint(animated);
++        if (parentFragment != null && parentFragment.tele_calcmulaPreview != null) {
++            parentFragment.tele_calcmulaPreview.onReplyChanged();
++        }
+     }
+ 
+     public boolean isEphemeralMessageVisible() {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt b/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
+index 905da91aa6..caad797b85 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
+@@ -5,9 +5,11 @@ import android.widget.Toast
+ import org.json.JSONObject
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.DialogObject
+ import org.telegram.messenger.FileLog
+ import org.telegram.messenger.MediaDataController
+ import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
+ import org.telegram.messenger.R
+ import org.telegram.messenger.SendMessagesHelper
+ import org.telegram.messenger.DispatchQueue
+@@ -33,6 +35,7 @@ object Calcmula {
+     private const val CACHE_SIZE = 32
+     private const val CACHE_LIFETIME = 5 * 60 * 1000L
+     private const val PENDING_LIFETIME = 60 * 1000L
++    private const val BOT_ID = 7530759671L
+ 
+     class Result(
+         @JvmField val value: String?,
+@@ -42,12 +45,24 @@ object Calcmula {
+         @JvmField val suggestionValue: String? = null
+     )
+ 
++    class Built(
++        @JvmField val query: String,
++        @JvmField val fallback: String = "",
++        @JvmField val invalid: Boolean = false
++    )
++
+     private class Entry(val result: Result, val time: Long)
+ 
+     // an armed one-shot choice for the next send, see armRaw and armSuggestion
+     private class Pending(val account: Int, val query: String, val replacement: String?, val time: Long)
+ 
+     private val DID_YOU_MEAN = Regex("\"([^\"]+)\"[^\"]*did you mean \"([^\"]+)\"")
++    private val MATRIX_LINE = Regex("""^[\[⎡⎢⎣] (.*) [\]⎤⎥⎦]${'$'}""")
++    private val MATRIX_CELLS = Regex(" {2,}")
++    private val APPROXIMATION = Regex(""" ≈ (-?(?:∞|[\d.,]+(?:e[+-]?\d+)?)[^\s"'`«»„“”‘’\]]*(?: [^\s"'`«»„“”‘’\]]+)?)${'$'}""")
++
++    private const val SUBSTITUTE_BEFORE = "([{,;:=+-*/%^<>!&|×÷−·"
++    private const val SUBSTITUTE_AFTER = ")]},;.[+-*/%^<>=!&|×÷−·"
+ 
+     private val cache = LinkedHashMap<String, Entry>()
+ 
+@@ -71,6 +86,133 @@ object Calcmula {
+     @JvmStatic
+     fun suggestionsEnabled(): Boolean = enabled() && TeleConfig.CALCMULA_SUGGESTIONS.value
+ 
++    @JvmStatic
++    fun substitute(into: String, replacement: String): String {
++        if (into.indexOf('#') < 0 && into.indexOf('?') < 0) {
++            return (replacement + " " + into).trim()
++        }
++        val result = StringBuilder(into.length)
++        for (i in into.indices) {
++            val ch = into[i]
++            val before = i == 0 || into[i - 1].isWhitespace() || SUBSTITUTE_BEFORE.indexOf(into[i - 1]) >= 0
++            val after = i == into.length - 1 || into[i + 1].isWhitespace() || SUBSTITUTE_AFTER.indexOf(into[i + 1]) >= 0
++            if ((ch == '#' || ch == '?') && before && after) {
++                result.append(replacement)
++            } else {
++                result.append(ch)
++            }
++        }
++        return result.toString()
++    }
++
++    private fun matrixSource(block: String): String? {
++        val rows = ArrayList<List<String>>()
++        for (line in block.split('\n')) {
++            val match = MATRIX_LINE.matchEntire(line)
++            rows.add(if (match != null) match.groupValues[1].trim().split(MATRIX_CELLS) else emptyList())
++        }
++        val cols = rows.firstOrNull()?.size ?: 0
++        if (cols == 0 || rows.any { it.size != cols }) return null
++        val joined = rows.map { it.joinToString(", ") }
++        return if (joined.size == 1) "[${joined[0]};]" else "[" + joined.joinToString("; ") + "]"
++    }
++
++    private fun valueSource(text: String, entity: TLRPC.MessageEntity): Pair<String, String?> {
++        val shown = text.substring(entity.offset, entity.offset + entity.length)
++        if (entity is TLRPC.TL_messageEntityPre) {
++            return (matrixSource(shown) ?: shown) to null
++        }
++        val match = APPROXIMATION.find(shown) ?: return shown to null
++        return shown.substring(0, match.range.first) to match.groupValues[1]
++    }
++
++    private fun replyAnswer(text: String, entities: List<TLRPC.MessageEntity>): Pair<String, String?> {
++        val quotes = entities.filter { it is TLRPC.TL_messageEntityBlockquote }
++        val values = entities.filter {
++            (it is TLRPC.TL_messageEntityBold || it is TLRPC.TL_messageEntityPre) &&
++                quotes.none { quote -> it.offset >= quote.offset && it.offset < quote.offset + quote.length }
++        }
++        var body = text
++        for (quote in quotes.sortedByDescending { it.offset }) {
++            body = body.removeRange(quote.offset, minOf(quote.offset + quote.length, body.length))
++        }
++        body = body.trim()
++        if (!body.startsWith("=") || values.isEmpty()) {
++            return (if (body.startsWith("= ")) body.substring(2) else body) to null
++        }
++        val lines = values.filter { value ->
++            if (value !is TLRPC.TL_messageEntityBold || value.offset > text.length) return@filter false
++            val before = text.substring(0, value.offset)
++            before.endsWith("= ") && (before.length == 2 || before[before.length - 3] == '\n')
++        }
++        if (lines.size < 2) {
++            return valueSource(text, values.last())
++        }
++        val exact = ArrayList<String>()
++        val approximate = ArrayList<String>()
++        var approximated = false
++        for (line in lines) {
++            val (value, approx) = valueSource(text, line)
++            exact.add(value)
++            approximated = approximated || !approx.isNullOrEmpty()
++            approximate.add(if (approx.isNullOrEmpty()) value else approx)
++        }
++        return "[" + exact.joinToString(", ") + "]" to
++            (if (approximated) "[" + approximate.joinToString(", ") + "]" else null)
++    }
++
++    private fun fromCalcmulaBot(item: MessageObject): Boolean {
++        val from = item.fromPeer ?: return false
++        if (from.user_id == BOT_ID) return true
++        val user = MessagesController.getInstance(item.currentAccount).getUser(from.user_id) ?: return false
++        if (!user.bot) return false
++        val name = DialogObject.getPublicUsername(user)?.lowercase() ?: return false
++        return name == "calcmulabot" || name == "calcapp"
++    }
++
++    @JvmStatic
++    fun build(replyTo: MessageObject?, quote: ChatActivity.ReplyQuote?, typed: String): Built {
++        if (typed.isEmpty()) return Built(typed)
++        val quoteText = quote?.getText()
++        if (!quoteText.isNullOrEmpty()) {
++            return Built(substitute(typed, quoteText))
++        }
++        if (replyTo == null || !fromCalcmulaBot(replyTo)) return Built(typed)
++        val owner = replyTo.messageOwner ?: return Built(typed)
++        val original = owner.message ?: return Built(typed)
++        if (original.isEmpty()) return Built(typed)
++        if (original.startsWith("= error")) return Built(typed, invalid = true)
++        val valid = (owner.entities ?: emptyList()).filter {
++            it != null && it.offset >= 0 && it.length >= 0 && it.offset.toLong() + it.length <= original.length
++        }
++        val (exact, approximate) = replyAnswer(original, valid)
++        return Built(
++            substitute(typed, exact),
++            approximate?.let { substitute(typed, it) } ?: ""
++        )
++    }
++
++    @JvmStatic
++    fun computeBuilt(built: Built, repair: Boolean = false, done: (String, Result) -> Unit) {
++        if (built.invalid) {
++            AndroidUtilities.runOnUIThread { done(built.query, Result(null, TeleLowercase.lc("invalid syntax"))) }
++            return
++        }
++        compute(built.query, repair) { result ->
++            if (result.value != null || built.fallback.isEmpty() || built.fallback == built.query) {
++                done(built.query, result)
++                return@compute
++            }
++            compute(built.fallback, repair) { second ->
++                if (second.value != null) {
++                    done(built.fallback, second)
++                } else {
++                    done(built.query, result)
++                }
++            }
++        }
++    }
++
+     // the single network choke point: gate any future offline switch here
+     private fun fetch(query: String): Result {
+         var connection: HttpURLConnection? = null
+@@ -253,21 +395,22 @@ object Calcmula {
+             processed.add(p)
+             return false
+         }
+-        val target = choice?.replacement ?: typed
++        val replacement = choice?.replacement
++        val built = if (replacement != null) Built(replacement) else build(p.replyToMsg, p.replyQuote, typed)
+         if (Looper.myLooper() == Looper.getMainLooper()) {
+-            computeAndSend(account, p, target)
++            computeAndSend(account, p, built)
+         } else {
+-            AndroidUtilities.runOnUIThread { computeAndSend(account, p, target) }
++            AndroidUtilities.runOnUIThread { computeAndSend(account, p, built) }
+         }
+         return true
+     }
+ 
+-    private fun computeAndSend(account: Int, p: SendMessagesHelper.SendMessageParams, query: String) {
+-        compute(query) { result ->
++    private fun computeAndSend(account: Int, p: SendMessagesHelper.SendMessageParams, built: Built) {
++        computeBuilt(built) { query, result ->
+             if (result.value == null) {
+                 notify(result.error)
+                 restoreDraft(account, p)
+-                return@compute
++                return@computeBuilt
+             }
+             val composed = compose(query, result.value)
+             p.message = composed.first
+@@ -280,7 +423,7 @@ object Calcmula {
+     }
+ 
+     @JvmStatic
+-    fun postMedia(account: Int, queue: DispatchQueue2, media: ArrayList<SendMessagesHelper.SendingMediaInfo>, editing: MessageObject?, body: Runnable) {
++    fun postMedia(account: Int, queue: DispatchQueue2, media: ArrayList<SendMessagesHelper.SendingMediaInfo>, editing: MessageObject?, replyTo: MessageObject?, quote: ChatActivity.ReplyQuote?, body: Runnable) {
+         val pending = if (!enabled() || editing != null) emptyList() else media.filter { query(it.caption).isNotEmpty() }
+         if (pending.isEmpty()) {
+             queue.postRunnable(body)
+@@ -297,8 +440,9 @@ object Calcmula {
+         var lastError: String? = null
+         for (info in todo) {
+             val typed = query(info.caption)
+-            val query = if (choice?.replacement != null && typed == choice.query) choice.replacement else typed
+-            compute(query) { result ->
++            val replacement = if (choice != null && choice.replacement != null && typed == choice.query) choice.replacement else null
++            val built = if (replacement != null) Built(replacement) else build(replyTo, quote, typed)
++            computeBuilt(built) { query, result ->
+                 if (result.value != null) {
+                     val composed = compose(query, result.value)
+                     info.caption = composed.first
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index a0cd5d9e1a..e6a83bf995 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1221,6 +1221,7 @@ object TeleTextRu {
+         "updates" to "обновления",
+         "ghost" to "призрак",
+         "ignored" to "игнор",
++        "invalid syntax" to "неверный синтаксис",
+         "Alias" to "Алиас",
+         "Bad date format" to "Неверный формат даты",
+         "Catalog" to "Каталог",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index c786165e96..d8bc4514ab 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1221,6 +1221,7 @@ object TeleTextUk {
+         "updates" to "оновлення",
+         "ghost" to "привид",
+         "ignored" to "ігноровані",
++        "invalid syntax" to "неправильний синтаксис",
+         "Alias" to "Псевдонім",
+         "Bad date format" to "Невірний формат дати",
+         "Catalog" to "Каталог",
+diff --git a/TMessagesProj/src/main/java/tele/ui/CalcmulaPreview.kt b/TMessagesProj/src/main/java/tele/ui/CalcmulaPreview.kt
+index 072ef07fff..30e9c66fa2 100644
+--- a/TMessagesProj/src/main/java/tele/ui/CalcmulaPreview.kt
++++ b/TMessagesProj/src/main/java/tele/ui/CalcmulaPreview.kt
+@@ -43,6 +43,7 @@ class CalcmulaPreview private constructor(
+     private val suggestionDescription = TextView(context)
+     private var suggestion: String? = null
+     private var currentQuery = ""
++    private var currentBuilt = Calcmula.Built("")
+     private var requestId = 0
+     private val debounce = Runnable { request() }
+ 
+@@ -141,18 +142,20 @@ class CalcmulaPreview private constructor(
+             enterView.visibility == VISIBLE && !enterView.isEditingMessage && !enterView.isRecordingAudioVideo
+ 
+     private fun refresh(text: CharSequence?) {
+-        val query = Calcmula.query(text)
+-        if (query.isEmpty() || !allowed()) {
++        val typed = Calcmula.query(text)
++        if (typed.isEmpty() || !allowed()) {
+             cancel()
+             return
+         }
+-        if (query == currentQuery) return
+-        currentQuery = query
++        val built = Calcmula.build(fragment.getReplyMessage(), fragment.getReplyingQuote(), typed)
++        if (built.query == currentBuilt.query && built.invalid == currentBuilt.invalid) return
++        currentBuilt = built
++        currentQuery = built.query
+         requestId++
+         AndroidUtilities.cancelRunOnUIThread(debounce)
+-        description.text = query.replace('\n', ' ')
++        description.text = built.query.replace('\n', ' ')
+         showSuggestion(null)
+-        val cached = Calcmula.cached(query)
++        val cached = if (built.invalid) null else Calcmula.cached(built.query)
+         if (cached != null) {
+             applyResult(cached)
+             return
+@@ -161,10 +164,14 @@ class CalcmulaPreview private constructor(
+         if (visibility == VISIBLE) paint(State.PENDING)
+     }
+ 
++    fun onReplyChanged() {
++        refresh(enterView.fieldText)
++    }
++
+     private fun request() {
+         val id = requestId
+-        Calcmula.compute(currentQuery, true) { result ->
+-            if (id != requestId || !isAttachedToWindow) return@compute
++        Calcmula.computeBuilt(currentBuilt, true) { _, result ->
++            if (id != requestId || !isAttachedToWindow) return@computeBuilt
+             applyResult(result)
+         }
+     }
+@@ -319,6 +326,7 @@ class CalcmulaPreview private constructor(
+         AndroidUtilities.cancelRunOnUIThread(debounce)
+         requestId++
+         currentQuery = ""
++        currentBuilt = Calcmula.Built("")
+         showSuggestion(null)
+         if (visibility == VISIBLE) show(false)
+     }
