@@ -663,3 +663,15 @@ Adds a `tele → interface → bottom bar` toggle (default off) that offers a di
 |---|
 | [`0391-feat-separate-channel-chats-and-news-actions.patch`](../patches/android/0391-feat-separate-channel-chats-and-news-actions.patch) |
 
+<a id="a035"></a>
+
+## A035 — Shot for News feed cards
+
+**Type:** `original` · **Status:** `active`
+
+Adds a Shot action to `NewsActivity` post menus when Shot is enabled, opening a preview sheet that renders the `FeedItemCell` card (expanded or compact, with optional backdrop) to copy, save or share as a PNG.
+
+| patch |
+|---|
+| [`0394-feat-add-shot-for-news-feed-cards.patch`](../patches/android/0394-feat-add-shot-for-news-feed-cards.patch) |
+
