@@ -2,7 +2,7 @@
 
 every tele android release, newest first. release notes and the in-app what's new are made from `ci/changelog.json` and the published `tele-changelog.json`; this page keeps the same history readable in the repository. [features](../features.md) groups the same features by settings page. Follow [releasing](releasing.md#before-a-release) when writing the next changelog: new/fix sections keep categories one heading level below, and Telegram news appears only when the base changes from the latest published release.
 
-15 releases, 370 patches at [tele 15](https://github.com/gettele/android/releases/tag/v13.2.2-tele.15). the queue now has 392 patches on telegram 13.4.0. Upcoming changes live in `ci/changelog.json`; only published releases belong in this history.
+15 releases, 370 patches at [tele 15](https://github.com/gettele/android/releases/tag/v13.2.2-tele.15). the queue now has 393 patches on telegram 13.4.0. Upcoming changes live in `ci/changelog.json`; only published releases belong in this history.
 
 | release | base | published | patches |
 |---|---|---|---|
