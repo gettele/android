@@ -1,0 +1,756 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Thu, 3 Dec 2026 02:24:21 +0300
+Subject: [PATCH] feat: show update modal when a new tele build is available
+
+---
+ .../main/java/tele/helpers/TeleChangelog.kt   |   1 +
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  11 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  11 +
+ .../src/main/java/tele/helpers/TeleUpdater.kt | 141 ++++++-
+ .../src/main/java/tele/ui/TeleUpdateSheet.kt  | 370 ++++++++++++++++++
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  14 +-
+ 6 files changed, 532 insertions(+), 16 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
+
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt b/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
+index 454f961076..8afaed6a9a 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
+@@ -72,6 +72,7 @@ object TeleChangelog {
+     // the first resume of the main activity: accounts are loaded by then
+     @JvmStatic
+     fun onLaunchResume() {
++        TeleUpdater.onLaunchResume()
+         if (started) return
+         started = true
+         start()
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 8b3c652dfb..d8ba23e4fc 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1900,5 +1900,16 @@ object TeleTextRu {
+         "Custom separator" to "Свой разделитель",
+         "Send as new message" to "Отправить новым сообщением",
+         "Between your last message and the new one. Up to 64 characters." to "Между вашим последним сообщением и новым. До 64 символов.",
++        "Version %s" to "Версия %s",
++        "A new version of tele is available. You can download it now." to "Доступна новая версия tele. Вы можете скачать её сейчас.",
++        "A new version of tele is ready to install." to "Новая версия tele готова к установке.",
++        "Download Now" to "Скачать сейчас",
++        "Install Now" to "Установить сейчас",
++        "Remind me later" to "Напомнить позже",
++        "Download update" to "Скачать обновление",
++        "Downloading update" to "Загрузка обновления",
++        "Downloading" to "Загрузка",
++        " is available." to " доступно.",
++        "Preview update sheet" to "Предпросмотр окна обновления",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 2950c24ed2..759037e439 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1900,5 +1900,16 @@ object TeleTextUk {
+         "Custom separator" to "Власний роздільник",
+         "Send as new message" to "Надіслати новим повідомленням",
+         "Between your last message and the new one. Up to 64 characters." to "Між вашим останнім повідомленням і новим. До 64 символів.",
++        "Version %s" to "Версія %s",
++        "A new version of tele is available. You can download it now." to "Доступна нова версія tele. Ви можете завантажити її зараз.",
++        "A new version of tele is ready to install." to "Нова версія tele готова до встановлення.",
++        "Download Now" to "Завантажити зараз",
++        "Install Now" to "Встановити зараз",
++        "Remind me later" to "Нагадати пізніше",
++        "Download update" to "Завантажити оновлення",
++        "Downloading update" to "Завантаження оновлення",
++        "Downloading" to "Завантаження",
++        " is available." to " доступне.",
++        "Preview update sheet" to "Попередній перегляд вікна оновлення",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
+index fd31f4d2bc..357a666656 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
+@@ -20,17 +20,21 @@ import java.util.concurrent.CopyOnWriteArraySet
+ // self-updater over the github releases of this project (tele 0006): a json feed points at a signed apk and its sha256;
+ // android itself refuses an apk signed with another key than the installed app
+ object TeleUpdater {
+-    enum class State { DISABLED, IDLE, CHECKING, LATEST, DOWNLOADING, READY, FAILED }
++    enum class State { DISABLED, IDLE, CHECKING, LATEST, AVAILABLE, DOWNLOADING, READY, FAILED }
+ 
+     data class Status(val state: State, val tag: String = "", val ready: Long = 0, val total: Long = 0, val error: String = "")
+ 
+-    private class Release(val tag: String, val url: String, val sha256: String, val newer: Boolean)
++    private class Release(val tag: String, val url: String, val sha256: String, val newer: Boolean, val size: Long = 0L)
+ 
+     const val RELEASES = "https://github.com/gettele/android/releases"
+     private const val FEED_URL = "$RELEASES/latest/download/tele-update-android.json"
+     private const val DOWNLOAD_PREFIX = "$RELEASES/download/"
+     private const val FIRST_CHECK_DELAY = 15_000L
+     private const val CHECK_INTERVAL = 3 * 60 * 60_000L
++    private const val REMIND_INTERVAL = 24 * 60 * 60_000L
++    private const val PREFS = "tele_updater"
++    private const val KEY_REMIND_TAG = "remind_tag"
++    private const val KEY_REMIND_UNTIL = "remind_until"
+     private val NETWORK_RETRY_MS = longArrayOf(60_000L, 5 * 60_000L, 15 * 60_000L, 60 * 60_000L)
+     // a dropped connection (network switch, doze) usually recovers within seconds
+     private val QUICK_RETRY_MS = longArrayOf(2_000L, 5_000L, 15_000L)
+@@ -50,10 +54,11 @@ object TeleUpdater {
+     var status = Status(State.DISABLED)
+         private set
+ 
+-    // queue thread only
+     private var busy = false
+     private var readyFile: File? = null
++    private var pendingRelease: Release? = null
+     private var networkFailures = 0
++    private var promptedTag: String? = null
+ 
+     private fun updatesDir(): File = File(ApplicationLoader.applicationContext.filesDir, "cache/tele_update")
+ 
+@@ -94,13 +99,87 @@ object TeleUpdater {
+     }
+ 
+     @JvmStatic
+-    fun checkNow() {
+-        queue.postRunnable { check() }
++    @JvmOverloads
++    fun checkNow(manual: Boolean = false) {
++        queue.postRunnable { check(manual, false) }
++    }
++
++    @JvmStatic
++    fun downloadNow() {
++        queue.postRunnable {
++            val state = status.state
++            if (state == State.DISABLED || state == State.READY || busy) return@postRunnable
++            val release = pendingRelease
++            if (release != null) {
++                val target = updateFile("tele-${release.tag}.apk")
++                if (target == null) {
++                    fail(TeleLowercase.lc("Malformed feed"))
++                    return@postRunnable
++                }
++                busy = true
++                queue.cancelRunnable(scheduledCheck)
++                try {
++                    download(release, target)
++                } catch (e: HttpStatusException) {
++                    fail(if (e.code == 404) TeleLowercase.lc("No releases published yet") else TeleLowercase.lc("Unexpected http status ") + e.code, e.code != 404)
++                } catch (e: TooLargeException) {
++                    fail(TeleLowercase.lc("Response is too large"))
++                } catch (e: WrongOffsetException) {
++                    fail(TeleLowercase.lc("The server resumed the download at a wrong offset"), true)
++                } catch (e: Exception) {
++                    fail(TeleLowercase.lc("Network error: ") + (e.message ?: e.javaClass.simpleName), true)
++                }
++            } else {
++                check(false, true)
++            }
++        }
+     }
+ 
+     @JvmStatic
+     fun isReady(): Boolean = status.state == State.READY
+ 
++    @JvmStatic
++    fun isAvailable(): Boolean = status.state == State.AVAILABLE
++
++    @JvmStatic
++    fun isDownloading(): Boolean = status.state == State.DOWNLOADING
++
++    @JvmStatic
++    fun actionTitle(): String = when (status.state) {
++        State.READY -> "Install update"
++        State.AVAILABLE -> "Download update"
++        State.DOWNLOADING -> "Downloading update"
++        else -> "Check for updates"
++    }
++
++    @JvmStatic
++    fun remindLater(tag: String) {
++        if (tag.isEmpty()) return
++        promptedTag = tag
++        val prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        prefs.edit()
++            .putString(KEY_REMIND_TAG, tag)
++            .putLong(KEY_REMIND_UNTIL, System.currentTimeMillis() + REMIND_INTERVAL)
++            .apply()
++    }
++
++    private fun shouldPrompt(tag: String): Boolean {
++        if (tag.isEmpty() || promptedTag == tag) return false
++        val prefs = ApplicationLoader.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        val savedTag = prefs.getString(KEY_REMIND_TAG, "") ?: ""
++        val until = prefs.getLong(KEY_REMIND_UNTIL, 0L)
++        return savedTag != tag || System.currentTimeMillis() >= until
++    }
++
++    @JvmStatic
++    fun onLaunchResume() {
++        val s = status
++        if ((s.state == State.AVAILABLE || s.state == State.READY) && TeleConfig.AUTO_UPDATE.value && shouldPrompt(s.tag)) {
++            promptedTag = s.tag
++            tele.ui.TeleUpdateSheet.showIfPossible()
++        }
++    }
++
+     // hands the downloaded apk to the system installer, which asks for "Install unknown apps" when needed
+     @JvmStatic
+     fun install(activity: Activity?): Boolean {
+@@ -109,18 +188,21 @@ object TeleUpdater {
+         return AndroidUtilities.openForView(file, file.name, APK_MIME, activity, null, false)
+     }
+ 
+-    /** Update buttons across the app: install a ready apk, else check and open tele's updates page. */
+     @JvmStatic
+     fun openUpdates(context: Context) {
+         val activity = context as? Activity
+         if (activity != null && install(activity)) {
+             return
+         }
++        if (activity != null && (isAvailable() || isDownloading())) {
++            tele.ui.TeleUpdateSheet.show(activity)
++            return
++        }
+         if (status.state == State.DISABLED) {
+             org.telegram.messenger.browser.Browser.openUrl(context, RELEASES)
+             return
+         }
+-        checkNow()
++        checkNow(true)
+         val fragment = org.telegram.ui.LaunchActivity.getSafeLastFragment()
+         if (fragment != null) {
+             fragment.presentFragment(tele.ui.settings.TeleSettingsActivity(tele.ui.settings.TeleSettingsActivity.MODE_UPDATES))
+@@ -143,7 +225,7 @@ object TeleUpdater {
+         if (value == status) return
+         status = value
+         AndroidUtilities.runOnUIThread { listeners.forEach(Runnable::run) }
+-        if (value.state == State.DOWNLOADING || value.state == State.READY) TeleNoticeSources.update(value.tag)
++        if (value.state == State.AVAILABLE || value.state == State.DOWNLOADING || value.state == State.READY) TeleNoticeSources.update(value.tag)
+     }
+ 
+     private fun schedule(delay: Long) {
+@@ -153,7 +235,7 @@ object TeleUpdater {
+         }
+     }
+ 
+-    private fun check() {
++    private fun check(manual: Boolean = false, autoDownload: Boolean = false) {
+         val state = status.state
+         if (state == State.DISABLED || state == State.READY || busy) return
+         busy = true
+@@ -169,6 +251,7 @@ object TeleUpdater {
+             if (release == null) {
+                 fail(TeleLowercase.lc("Malformed feed"))
+             } else if (!release.newer) {
++                pendingRelease = null
+                 updatesDir().listFiles()?.forEach(File::delete)
+                 finish(Status(State.LATEST))
+             } else {
+@@ -177,12 +260,25 @@ object TeleUpdater {
+                     fail(TeleLowercase.lc("Malformed feed"))
+                     return
+                 }
++                pendingRelease = release
+                 updatesDir().listFiles()?.forEach { if (it != target) it.delete() }
+                 if (target.exists() && sha256(target) == release.sha256) {
+                     readyFile = target
+-                    finish(Status(State.READY, release.tag))
+-                } else {
++                    val size = target.length()
++                    finish(Status(State.READY, release.tag, size, size))
++                    if (manual || (TeleConfig.AUTO_UPDATE.value && shouldPrompt(release.tag))) {
++                        promptedTag = release.tag
++                        AndroidUtilities.runOnUIThread { tele.ui.TeleUpdateSheet.showIfPossible() }
++                    }
++                } else if (autoDownload) {
+                     download(release, target)
++                } else {
++                    val size = if (release.size > 0L) release.size else headSize(release.url)
++                    finish(Status(State.AVAILABLE, release.tag, 0L, size))
++                    if (manual || (TeleConfig.AUTO_UPDATE.value && shouldPrompt(release.tag))) {
++                        promptedTag = release.tag
++                        AndroidUtilities.runOnUIThread { tele.ui.TeleUpdateSheet.showIfPossible() }
++                    }
+                 }
+             }
+         } catch (e: HttpStatusException) {
+@@ -196,6 +292,22 @@ object TeleUpdater {
+         }
+     }
+ 
++    private fun headSize(url: String): Long = runCatching {
++        var connection: HttpURLConnection? = null
++        try {
++            connection = URL(url).openConnection() as HttpURLConnection
++            connection.requestMethod = "HEAD"
++            connection.connectTimeout = 10_000
++            connection.readTimeout = 10_000
++            connection.instanceFollowRedirects = true
++            connection.setRequestProperty("User-Agent", userAgent())
++            val code = connection.responseCode
++            if (code == HttpURLConnection.HTTP_OK) connection.contentLengthLong.coerceAtLeast(0L) else 0L
++        } finally {
++            connection?.disconnect()
++        }
++    }.getOrDefault(0L)
++
+     private fun parse(text: String): Release? {
+         val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+         val tag = o.optString("tag")
+@@ -203,12 +315,13 @@ object TeleUpdater {
+         val counter = (o.opt("counter") as? Number)?.toLong() ?: return null
+         val url = o.optString("url")
+         val sha = o.optString("apk_sha256").lowercase()
++        val size = (o.opt("apk_size") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+         if (tag.isEmpty() || tag.length > MAX_TAG_LENGTH || !TAG_PATTERN.matches(tag)
+             || base !in 1..0xFFFFFFFFL || counter !in 1..0xFFFFFFFFL
+             || !url.startsWith("$DOWNLOAD_PREFIX$tag/") || !url.endsWith(".apk")
+             || sha.length != 64 || sha.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+         val running = runningBase()
+-        return Release(tag, url, sha, base > running || (base == running && counter > TeleBuild.BUILD))
++        return Release(tag, url, sha, base > running || (base == running && counter > TeleBuild.BUILD), size)
+     }
+ 
+     private fun download(release: Release, target: File) {
+@@ -246,7 +359,8 @@ object TeleUpdater {
+             return
+         }
+         readyFile = target
+-        finish(Status(State.READY, release.tag))
++        val size = target.length()
++        finish(Status(State.READY, release.tag, size, size))
+     }
+ 
+     // writes into the file, appending when the server honors the range header
+@@ -409,6 +523,7 @@ object TeleUpdater {
+             State.IDLE -> TeleLowercase.lc("Not checked yet.")
+             State.CHECKING -> TeleLowercase.lc("Checking for updates...")
+             State.LATEST -> TeleLowercase.lc("You have the latest build.")
++            State.AVAILABLE -> s.tag + TeleLowercase.lc(" is available.")
+             State.DOWNLOADING -> if (s.total > 0) TeleLowercase.lc("Downloading ") + s.tag + ": ${s.ready * 100 / s.total}%" else TeleLowercase.lc("Downloading ") + s.tag + "..."
+             State.READY -> s.tag + TeleLowercase.lc(" is ready, install to update.")
+             State.FAILED -> TeleLowercase.lc("Update failed: ") + s.error
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
+new file mode 100644
+index 0000000000..5b669bcd2d
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
+@@ -0,0 +1,370 @@
++package tele.ui
++
++import android.app.Activity
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.graphics.RectF
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.FrameLayout
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.DocumentObject
++import org.telegram.messenger.ImageLocation
++import org.telegram.messenger.MediaDataController
++import org.telegram.messenger.R
++import org.telegram.messenger.UserConfig
++import org.telegram.tgnet.TLRPC
++import org.telegram.ui.ActionBar.BottomSheet
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.BackupImageView
++import org.telegram.ui.Components.LayoutHelper
++import org.telegram.ui.Components.RLottieDrawable
++import org.telegram.ui.LaunchActivity
++import tele.helpers.TeleLowercase
++import tele.helpers.TeleUpdater
++import java.lang.ref.WeakReference
++import kotlin.random.Random
++
++class TeleUpdateSheet private constructor(
++    private val activity: Activity,
++    private val preview: Boolean = false
++) : BottomSheet(activity, false) {
++    private val subtitleView: TextView
++    private val bodyView: TextView
++    private val actionButton: ProgressButton
++    private val laterView: TextView
++    private var downloadStartedHere = false
++    private var installTriggered = false
++    private var previewState = TeleUpdater.State.AVAILABLE
++    private var previewReady = 0L
++    private val previewTotal = 97_307_853L
++    private var previewTicker: Runnable? = null
++
++    private val listener = Runnable { sync() }
++
++    init {
++        fixNavigationBar()
++
++        val root = LinearLayout(activity).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(0, dp(24f), 0, dp(14f))
++        }
++
++        val icon = BackupImageView(activity).apply {
++            setAspectFit(true)
++            imageReceiver.setAutoRepeat(1)
++        }
++        loadRandomDuck(icon)
++        icon.setOnClickListener {
++            if (preview) {
++                loadRandomDuck(icon)
++            } else {
++                icon.imageReceiver.lottieAnimation?.let { anim ->
++                    anim.setCurrentFrame(0, false)
++                    anim.start()
++                }
++            }
++        }
++        root.addView(icon, LayoutHelper.createLinear(116, 116, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 14))
++
++        val titleView = TextView(activity).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
++            gravity = Gravity.CENTER
++            text = TeleLowercase.lc("Update tele")
++        }
++        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 24, 0, 24, 4))
++
++        subtitleView = TextView(activity).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++            setTextColor(Theme.getColor(Theme.key_dialogTextGray3))
++            gravity = Gravity.CENTER
++        }
++        root.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 24, 0, 24, 18))
++
++        bodyView = TextView(activity).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
++            setLineSpacing(dp(3f).toFloat(), 1f)
++            gravity = Gravity.START
++        }
++        root.addView(bodyView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 20, 0, 20, 22))
++
++        actionButton = ProgressButton(activity)
++        actionButton.setOnClickListener {
++            if (preview) {
++                when (previewState) {
++                    TeleUpdater.State.READY -> dismiss()
++                    TeleUpdater.State.DOWNLOADING -> Unit
++                    else -> startPreviewDownload()
++                }
++                return@setOnClickListener
++            }
++            val s = TeleUpdater.status
++            when (s.state) {
++                TeleUpdater.State.READY -> {
++                    if (TeleUpdater.install(activity)) {
++                        dismiss()
++                    }
++                }
++                TeleUpdater.State.DOWNLOADING -> Unit
++                else -> {
++                    downloadStartedHere = true
++                    installTriggered = false
++                    TeleUpdater.downloadNow()
++                }
++            }
++        }
++        root.addView(actionButton, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, Gravity.CENTER_HORIZONTAL, 16, 0, 16, 8))
++
++        laterView = TextView(activity).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
++            typeface = AndroidUtilities.bold()
++            val accent = Theme.getColor(Theme.key_featuredStickers_addButton)
++            setTextColor(accent)
++            gravity = Gravity.CENTER
++            background = Theme.createRadSelectorDrawable(ColorUtils.setAlphaComponent(accent, 28), 8, 8)
++            text = TeleLowercase.lc("Remind me later")
++            setOnClickListener {
++                if (!preview) {
++                    TeleUpdater.remindLater(TeleUpdater.status.tag)
++                }
++                dismiss()
++            }
++        }
++        root.addView(laterView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 44, Gravity.CENTER_HORIZONTAL, 16, 0, 16, 0))
++        laterView.setPadding(dp(20f), 0, dp(20f), 0)
++
++        setCustomView(root)
++        sync()
++    }
++
++    override fun show() {
++        if (!preview) {
++            TeleUpdater.addListener(listener)
++        }
++        super.show()
++        sync()
++    }
++
++    override fun dismissInternal() {
++        previewTicker?.let { AndroidUtilities.cancelRunOnUIThread(it) }
++        previewTicker = null
++        if (!preview) {
++            TeleUpdater.removeListener(listener)
++        }
++        if (active?.get() === this) {
++            active = null
++        }
++        super.dismissInternal()
++    }
++
++    private fun startPreviewDownload() {
++        previewState = TeleUpdater.State.DOWNLOADING
++        previewReady = 0L
++        sync()
++        val tick = object : Runnable {
++            override fun run() {
++                if (!isShowing) return
++                previewReady = (previewReady + previewTotal / 20L).coerceAtMost(previewTotal)
++                if (previewReady >= previewTotal) {
++                    previewState = TeleUpdater.State.READY
++                    previewTicker = null
++                    sync()
++                } else {
++                    sync()
++                    AndroidUtilities.runOnUIThread(this, 100L)
++                }
++            }
++        }
++        previewTicker = tick
++        AndroidUtilities.runOnUIThread(tick, 100L)
++    }
++
++    private fun currentStatus(): TeleUpdater.Status = if (preview) {
++        val tag = "v${org.telegram.messenger.BuildVars.BUILD_VERSION_STRING}-tele.99"
++        TeleUpdater.Status(previewState, tag, previewReady, previewTotal)
++    } else {
++        TeleUpdater.status
++    }
++
++    private fun sync() {
++        val s = currentStatus()
++        val version = formatTag(s.tag)
++        val sizePart = if (s.total > 0L) " · ${AndroidUtilities.formatFileSize(s.total)}" else ""
++        subtitleView.text = if (version.isNotEmpty()) {
++            TeleLowercase.lc("Version %s").format(version) + sizePart
++        } else {
++            sizePart.removePrefix(" · ")
++        }
++        subtitleView.visibility = if (subtitleView.text.isNullOrEmpty()) View.GONE else View.VISIBLE
++
++        when (s.state) {
++            TeleUpdater.State.DOWNLOADING -> {
++                bodyView.text = TeleLowercase.lc("A new version of tele is available. You can download it now.")
++                val progress = if (s.total > 0L) (s.ready.toFloat() / s.total.toFloat()).coerceIn(0f, 1f) else -1f
++                val pct = if (s.total > 0L) (s.ready * 100L / s.total).coerceIn(0L, 100L) else -1L
++                actionButton.setState(
++                    if (pct >= 0L) "${TeleLowercase.lc("Downloading")} $pct%" else "${TeleLowercase.lc("Downloading")}...",
++                    progress,
++                    false
++                )
++            }
++            TeleUpdater.State.READY -> {
++                bodyView.text = TeleLowercase.lc("A new version of tele is ready to install.")
++                actionButton.setState(TeleLowercase.lc("Install Now"), 1f, true)
++                if (downloadStartedHere && !installTriggered && isShowing) {
++                    installTriggered = true
++                    if (TeleUpdater.install(activity)) {
++                        dismiss()
++                    }
++                }
++            }
++            TeleUpdater.State.FAILED -> {
++                bodyView.text = s.error.ifEmpty { TeleLowercase.lc("A new version of tele is available. You can download it now.") }
++                actionButton.setState(TeleLowercase.lc("Retry"), 0f, true)
++            }
++            else -> {
++                bodyView.text = TeleLowercase.lc("A new version of tele is available. You can download it now.")
++                actionButton.setState(TeleLowercase.lc("Download Now"), 0f, true)
++            }
++        }
++    }
++
++    private fun loadRandomDuck(icon: BackupImageView) {
++        val localRes = LOCAL_DUCKS[Random.nextInt(LOCAL_DUCKS.size)]
++        val sizePx = dp(116f)
++        val localDrawable = RLottieDrawable(localRes, sizePx, sizePx).apply {
++            setAutoRepeat(1)
++            setAllowDecodeSingleFrame(true)
++            start()
++        }
++        icon.setImageDrawable(localDrawable)
++        if (Random.nextBoolean()) return
++        val input = TLRPC.TL_inputStickerSetShortName().apply {
++            short_name = "UtyaDuck"
++        }
++        MediaDataController.getInstance(UserConfig.selectedAccount).getStickerSet(input, 0, false) { set ->
++            if (isDismissed || activity.isFinishing || activity.isDestroyed || set == null || set.documents.isEmpty()) return@getStickerSet
++            val doc = set.documents[Random.nextInt(set.documents.size)]
++            val thumb = DocumentObject.getSvgThumb(doc, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f, 1f, null)
++            icon.setImage(ImageLocation.getForDocument(doc), "116_116", thumb ?: localDrawable, 0, doc)
++            icon.invalidate()
++        }
++    }
++
++    private fun formatTag(tag: String): String {
++        if (tag.isEmpty()) return ""
++        val clean = tag.removePrefix("v")
++        val idx = clean.indexOf("-tele.")
++        if (idx <= 0) return clean
++        val base = clean.substring(0, idx)
++        val num = clean.substring(idx + 6)
++        return "$base · tele $num"
++    }
++
++    private class ProgressButton(context: Activity) : FrameLayout(context) {
++        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private val rect = RectF()
++        private val label = TextView(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_featuredStickers_buttonText))
++            gravity = Gravity.CENTER
++            maxLines = 1
++        }
++        private var progress = 0f
++        private var activeProgress = false
++
++        init {
++            setWillNotDraw(false)
++            isClickable = true
++            foreground = Theme.createRadSelectorDrawable(0x28ffffff, 8, 8)
++            addView(label, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++        }
++
++        fun setState(text: String, progress: Float, enabled: Boolean) {
++            label.text = text
++            isEnabled = enabled
++            this.activeProgress = !enabled && progress >= 0f
++            this.progress = progress.coerceIn(0f, 1f)
++            invalidate()
++        }
++
++        override fun onDraw(canvas: Canvas) {
++            val accent = Theme.getColor(Theme.key_featuredStickers_addButton)
++            val radius = dp(8f).toFloat()
++            rect.set(0f, 0f, width.toFloat(), height.toFloat())
++            if (activeProgress) {
++                bgPaint.color = ColorUtils.setAlphaComponent(accent, 110)
++                canvas.drawRoundRect(rect, radius, radius, bgPaint)
++                if (progress > 0f) {
++                    val save = canvas.save()
++                    canvas.clipRect(0f, 0f, width * progress, height.toFloat())
++                    fillPaint.color = accent
++                    canvas.drawRoundRect(rect, radius, radius, fillPaint)
++                    canvas.restoreToCount(save)
++                }
++            } else {
++                bgPaint.color = accent
++                canvas.drawRoundRect(rect, radius, radius, bgPaint)
++            }
++        }
++    }
++
++    companion object {
++        private val LOCAL_DUCKS = intArrayOf(
++            R.raw.utyan_newborn,
++            R.raw.utyan_schedule,
++            R.raw.utyan_draw,
++            R.raw.utyan_gallery,
++            R.raw.utyan_gigagroup,
++            R.raw.utyan_saved_messages,
++            R.raw.utyan_streaming,
++            R.raw.utyan_cache,
++            R.raw.utyan_call,
++            R.raw.utyan_change_number,
++            R.raw.utyan_empty,
++            R.raw.utyan_empty2,
++            R.raw.utyan_passcode,
++            R.raw.utyan_private
++        )
++
++        private var active: WeakReference<TeleUpdateSheet>? = null
++
++        @JvmStatic
++        fun show(activity: Activity?) {
++            if (activity == null || activity.isFinishing || activity.isDestroyed) return
++            val current = active?.get()
++            if (current != null && current.isShowing) {
++                current.sync()
++                return
++            }
++            val sheet = TeleUpdateSheet(activity)
++            active = WeakReference(sheet)
++            sheet.show()
++        }
++
++        @JvmStatic
++        fun showPreview(activity: Activity?) {
++            if (activity == null || activity.isFinishing || activity.isDestroyed) return
++            active?.get()?.dismiss()
++            val sheet = TeleUpdateSheet(activity, true)
++            active = WeakReference(sheet)
++            sheet.show()
++        }
++
++        @JvmStatic
++        fun showIfPossible() {
++            val activity = LaunchActivity.getSafeLastFragment()?.parentActivity ?: return
++            show(activity)
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index cf3f09d26e..34f16c22ad 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1003,7 +1003,12 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 }
+                 "camera_dump" -> presentFragment(tele.ui.TeleCameraDumpActivity())
+                 "camera_dump_share" -> (parentActivity ?: return).let { tele.helpers.TeleCameraDump.shareDump(it) }
+-                MODE_UPDATE_ACTION -> if (tele.helpers.TeleUpdater.isReady()) tele.helpers.TeleUpdater.install(parentActivity) else tele.helpers.TeleUpdater.checkNow()
++                "update_sheet_preview" -> tele.ui.TeleUpdateSheet.showPreview(parentActivity)
++                MODE_UPDATE_ACTION -> when {
++                    tele.helpers.TeleUpdater.isReady() -> tele.helpers.TeleUpdater.install(parentActivity)
++                    tele.helpers.TeleUpdater.isAvailable() || tele.helpers.TeleUpdater.isDownloading() -> tele.ui.TeleUpdateSheet.show(parentActivity)
++                    else -> tele.helpers.TeleUpdater.checkNow(true)
++                }
+                 "gift_grid" -> presentFragment(TeleGiftGridActivity())
+                 "gift_studio" -> presentFragment(
+                     tele.ui.TeleGiftStudioActivity(UserConfig.selectedAccount, 0L, null)
+@@ -2266,6 +2271,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "camera"),
+                 Row(TYPE_LINK, title = "Camera inspector", mode = "camera_dump", id = "tele-camera-dump", value = tele.helpers.TeleCameraDump.summary()),
+                 Row(TYPE_LINK, title = "Share camera dump", mode = "camera_dump_share", id = "tele-camera-dump-share"),
++                Row(TYPE_SHADOW),
++                Row(TYPE_HEADER, "updates"),
++                Row(TYPE_LINK, title = "Preview update sheet", mode = "update_sheet_preview", id = "tele-update-sheet-preview"),
+                 Row(TYPE_SHADOW)
+             )
+             MODE_BACKUP -> listOf(
+@@ -2279,7 +2287,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "updates"),
+                 toggle("Update automatically", TeleConfig.AUTO_UPDATE),
+                 toggle("Show what's new after updates", TeleConfig.SHOW_CHANGELOG),
+-                Row(TYPE_LINK, title = if (tele.helpers.TeleUpdater.isReady()) "Install update" else "Check for updates", mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
++                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.actionTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
+                 Row(TYPE_LINK, title = "What's new", mode = MODE_WHATS_NEW, id = "tele-changelog"),
+                 Row(TYPE_SHADOW, title = tele.helpers.TeleUpdater.statusText())
+             )
+@@ -2398,7 +2406,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             else -> listOf(Row(TYPE_HEADER, "tele"), Row(TYPE_LINK_ICON, title = tele.helpers.TeleNewSettings.title(), mode = MODE_NEW, icon = R.drawable.msg_fave, badge = tele.helpers.TeleNewSettings.fresh().isNotEmpty() && !tele.helpers.TeleNewSettings.isSeen())) + noticesRoot(all) + SECTION_SPECS.map { sectionLink(it) } + listOf(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Updates"),
+-                Row(TYPE_LINK, title = if (tele.helpers.TeleUpdater.isReady()) "Install update" else "Check for updates", mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
++                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.actionTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
+                 Row(TYPE_SHADOW, title = tele.helpers.TeleUpdater.statusText() + "\n\n" + TeleLowercase.lc("tele for Android %s with tele patches, %s.").format(BuildVars.BUILD_VERSION_STRING, tele.TeleBuild.label()))
+             )
+         }
