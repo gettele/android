@@ -675,3 +675,15 @@ Adds a Shot action to `NewsActivity` post menus when Shot is enabled, opening a 
 |---|
 | [`0394-feat-add-shot-for-news-feed-cards.patch`](../patches/android/0394-feat-add-shot-for-news-feed-cards.patch) |
 
+<a id="a036"></a>
+
+## A036 — User folders in News Added feed
+
+**Type:** `original` · **Status:** `active`
+
+Adds a glass folder tabs bar below the `For you / Added` switcher on the News `Added` tab (filtering via `feed.getFeed` `filter_id` for server folders with client-side fallback for local folders) and adds `Add to folder` actions to News post menus and News-only channel menus.
+
+| patch |
+|---|
+| [`0395-feat-add-user-folder-tabs-and-folder-actions-to-news.patch`](../patches/android/0395-feat-add-user-folder-tabs-and-folder-actions-to-news.patch) |
+

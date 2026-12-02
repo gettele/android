@@ -1,0 +1,756 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Wed, 2 Dec 2026 20:43:21 +0300
+Subject: [PATCH] feat: add user folder tabs and folder actions to news feed
+
+---
+ .../java/org/telegram/ui/ChatActivity.java    |   2 +
+ .../java/org/telegram/ui/NewsActivity.java    | 238 +++++++++++++-
+ .../src/main/java/tele/helpers/NewsFolders.kt | 295 ++++++++++++++++++
+ 3 files changed, 522 insertions(+), 13 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/NewsFolders.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index fd4e241885..78af915889 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -18532,6 +18532,8 @@ public class ChatActivity extends BaseFragment implements
+                 });
+         final boolean separateNewsActions = tele.TeleConfig.FORCE_NEWS_FEED.getValue() && tele.TeleConfig.SEPARATE_NEWS_ACTIONS.getValue();
+         if (inNews) {
++            options.add(R.drawable.msg_addfolder, LocaleController.getString(R.string.FilterAddTo),
++                    () -> tele.helpers.NewsFolders.showAddToFolderSheet(ChatActivity.this, dialog_id, null));
+             options.add(R.drawable.msg2_chats_add, LocaleController.getString(R.string.ChannelAddToChats),
+                     () -> changeChannelNews(false, false));
+             options.add(R.drawable.msg_leave, LocaleController.getString(separateNewsActions ? R.string.LeaveChannel : R.string.ChannelRemoveFromNews), true,
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
+index e485772f7f..e5462c5c1b 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
+@@ -138,6 +138,11 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+     private boolean savingCategories, destroyed, categoriesLoading, categoriesError, categoriesSaved;
+     private ViewPagerFixed pager;
+     private FilterTabsView tabs;
++    private FilterTabsView folderTabs;
++    private int selectedFolderId = 0;
++    private final android.util.SparseArray<FeedState> folderFeeds = new android.util.SparseArray<>();
++    private boolean hasFolderBar;
++    private static final int FOLDER_BAR_HEIGHT = 44;
+     // The chat list's search pill under the header; it scrolls away with the feed and opens the search mode.
+     private FragmentSearchField searchField;
+     private float searchFieldOpen;
+@@ -184,14 +189,19 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         View emptyView;
+         int caughtUpMessage = Utilities.random.nextInt(3);
+         boolean loading, loaded, endReached, error, refreshPending, refreshing, retryRefresh;
++        int filterId;
++        boolean clientFilter;
++        int autoPages;
+         TL_feed.FeedPosition offset, readPosition;
+         Runnable readRunnable;
+     }
+ 
+     @Override public boolean onFragmentCreate() {
+         if (!super.onFragmentCreate()) return false;
++        folderFeeds.put(0, feeds[ADDED]);
+         getNotificationCenter().addWeakObserver(this, NotificationCenter.channelNewsUpdated);
+         getNotificationCenter().addWeakObserver(this, NotificationCenter.didReceiveNewMessages);
++        getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogFiltersUpdated);
+         for (int i = 0; i < reads.length; i++) reads[i] = new FeedReports.Reads(currentAccount, surface(i));
+         AndroidUtilities.runOnUIThread(telemetryTick, 100);
+         FeedReports.resume(currentAccount);
+@@ -199,15 +209,34 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+     }
+ 
+     @Override public void didReceivedNotification(int id, int account, Object... args) {
+-        if (id == NotificationCenter.channelNewsUpdated) {
+-            loadFeed(1, true);
++        if (id == NotificationCenter.dialogFiltersUpdated) {
++            boolean hadSelected = selectedFolderId != 0;
++            rebuildFolderTabs();
++            if (hadSelected && selectedFolderId != 0) {
++                FeedState st = feeds[ADDED];
++                st.clientFilter = !tele.helpers.NewsFolders.isServerFilter(selectedFolderId);
++                loadFeed(ADDED, true);
++            }
++            for (int i = 0; i < folderFeeds.size(); i++) {
++                int fid = folderFeeds.keyAt(i);
++                if (fid != 0 && fid != selectedFolderId) {
++                    folderFeeds.valueAt(i).loaded = false;
++                }
++            }
++        } else if (id == NotificationCenter.channelNewsUpdated) {
++            for (int i = 0; i < folderFeeds.size(); i++) {
++                FeedState st = folderFeeds.valueAt(i);
++                if (st != feeds[ADDED]) st.loaded = false;
++            }
++            loadFeed(ADDED, true);
+         } else if (id == NotificationCenter.didReceiveNewMessages) {
+             long dialogId = (Long) args[0];
+             if ((Boolean) args[2] || (Integer) args[3] != 0 || dialogId >= 0) return;
+             // Added includes every subscribed broadcast channel, not only in_news ones.
+             TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
+             if (!ChatObject.isChannelAndNotMegaGroup(chat) || ChatObject.isNotInChat(chat)) return;
+-            FeedState state = feeds[1];
++            if (selectedFolderId != 0 && !tele.helpers.NewsFolders.matchesFolderId(currentAccount, selectedFolderId, dialogId)) return;
++            FeedState state = feeds[ADDED];
+             // An unloaded or refreshing feed will fetch these posts from the server.
+             if (!state.loaded || state.loading && state.refreshing) return;
+             ArrayList<MessageObject> messages = (ArrayList<MessageObject>) args[1];
+@@ -365,6 +394,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         simpleActionBar.setBackground(null);
+         tabs = createTabs(context);
+         simpleActionBar.addView(tabs, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
++        folderTabs = createFolderTabs(context);
++        root.addView(folderTabs, root.indexOfChild(simpleActionBar), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, FOLDER_BAR_HEIGHT, Gravity.TOP, 12, 0, 12, 0));
++        rebuildFolderTabs();
+         GlassSourceColor source = saveInterestsBlurSource = new GlassSourceColor();
+         source.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
+         BlurredBackgroundDrawableViewFactory factory = new BlurredBackgroundDrawableViewFactory(source);
+@@ -396,8 +428,8 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+     }
+ 
+     private UniversalRecyclerView createFeedList(Context context, int page) {
+-        FeedState state = feeds[page];
+         FeedList list = new FeedList(context, page, (items, adapter) -> {
++            FeedState state = feeds[page];
+             if (page == SEARCH && TextUtils.isEmpty(searchQuery)) return;
+             for (Object object : state.items) {
+                 if (object instanceof MessageObject) {
+@@ -428,6 +460,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 items.get(items.size() - 1).hideDivider = true;
+             }
+         }, (item, view, position, x, y) -> {
++            FeedState state = feeds[page];
+             if (item.object instanceof MessageObject) {
+                 MessageObject message = (MessageObject) item.object;
+                 FeedItemCell cell = view instanceof FeedItemCell ? (FeedItemCell) view : null;
+@@ -455,6 +488,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 else if (getParentActivity() != null) AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
+             }
+             @Override public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
++                FeedState state = feeds[page];
+                 if (page != SEARCH) updateSearchField();
+                 if (dy >= 0 && list.layoutManager.findLastVisibleItemPosition() >= list.adapter.getItemCount() - 5 && !state.error) loadFeed(page, false);
+                 if (page == 1) markVisibleRead(state);
+@@ -581,21 +615,27 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         return (simpleActionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0) + ActionBar.getCurrentActionBarHeight() + simpleActionBar.getExtraHeight();
+     }
+ 
++    private int getFolderBarHeight() {
++        return hasFolderBar ? dp(FOLDER_BAR_HEIGHT) : 0;
++    }
++
+     /** The lists start under the header's glass and the refresh drop comes out of its edge. */
+     private void updateListPaddings() {
+         int top = getHeaderHeight();
+         for (int i = 0; i < feeds.length; i++) {
+             FeedState state = feeds[i];
+             // The feeds start under the search pill; search results start under the header.
+-            int listTop = (i == SEARCH ? getSearchFieldOpenTop() : getSearchFieldTop()) + dp(DialogsActivity.SEARCH_FIELD_HEIGHT);
++            int extra = i == ADDED ? getFolderBarHeight() : 0;
++            int listTop = (i == SEARCH ? getSearchFieldOpenTop() : getSearchFieldTop() + extra) + dp(DialogsActivity.SEARCH_FIELD_HEIGHT);
+             if (state.list != null && state.list.getPaddingTop() != listTop) {
+                 state.list.setPadding(0, listTop, 0, state.list.getPaddingBottom());
+             }
+             if (state.refreshLayout != null) state.refreshLayout.setIndicatorTop(listTop);
+         }
+         updateSearchField();
+-        if (headerFade != null && headerFade.getLayoutParams().height != top + dp(8)) {
+-            headerFade.getLayoutParams().height = top + dp(8);
++        int fadeExtra = pager != null ? Math.round(getFolderBarHeight() * Math.max(0f, Math.min(1f, pager.getPositionAnimated()))) : 0;
++        if (headerFade != null && headerFade.getLayoutParams().height != top + fadeExtra + dp(8)) {
++            headerFade.getLayoutParams().height = top + fadeExtra + dp(8);
+             headerFade.requestLayout();
+         }
+     }
+@@ -750,21 +790,31 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         } else {
+             TL_feed.TL_feed_getFeed req = new TL_feed.TL_feed_getFeed();
+             req.limit = PAGE_SIZE;
++            req.filter_id = state.clientFilter ? 0 : state.filterId;
+             req.offset_position = refresh ? null : state.offset;
+             request = req;
+         }
++        if (refresh) state.autoPages = 0;
+         int requestId = getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+             if (destroyed) return;
+             state.loading = false;
++            if (page == ADDED && state.filterId != 0 && !state.clientFilter && error != null) {
++                FileLog.d("tele_news_folder: getFeed filterId=" + state.filterId + " err=" + error.text + ", falling back to client filter");
++                state.clientFilter = true;
++                state.offset = null;
++                state.endReached = false;
++                loadFeed(page, refresh);
++                return;
++            }
+             if (state.refreshPending) {
+                 state.refreshPending = false;
+-                loadFeed(page, true);
++                if (state == feeds[page]) loadFeed(page, true);
+                 return;
+             }
+             if (page == SEARCH && !query.equals(searchQuery)) {
+                 // The query changed while loading; a pending debounce will request the new one.
+                 if (!TextUtils.isEmpty(searchQuery) && searchRunnable == null) loadFeed(page, true);
+-                else update(state);
++                else if (state == feeds[page]) update(state);
+                 return;
+             }
+             boolean cascade = refresh || !state.loaded;
+@@ -807,7 +857,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 cachePeers(feed.users, feed.chats);
+                 if (feed.read_max_position != null && isNewer(feed.read_max_position, state.readPosition)) state.readPosition = feed.read_max_position;
+                 count = feed.messages.size();
+-                for (TLRPC.Message message : feed.messages) if (addMessage(state, message)) added++;
++                boolean filterLocally = page == ADDED && state.filterId != 0 && state.clientFilter;
++                for (TLRPC.Message message : feed.messages) {
++                    if (filterLocally && !tele.helpers.NewsFolders.matchesFolderId(currentAccount, state.filterId, MessageObject.getDialogId(message))) {
++                        continue;
++                    }
++                    if (addMessage(state, message)) added++;
++                }
+                 // Prefer the server cursor; older responses may only include messages.
+                 if (feed.min_position != null) {
+                     state.offset = feed.min_position;
+@@ -824,8 +880,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             if (!state.error) {
+                 // Recommendations are fresh batches, not fixed-size history pages.
+                 // A short batch can still be followed by more recommendations.
+-                state.endReached = page == 0 || page == SEARCH ? count == 0 : count < PAGE_SIZE || added == 0;
++                boolean filterLocally = page == ADDED && state.filterId != 0 && state.clientFilter;
++                state.endReached = page == 0 || page == SEARCH ? count == 0 : (filterLocally ? count < PAGE_SIZE : (count < PAGE_SIZE || added == 0));
+             }
++            if (state != feeds[page]) return;
+             cascade &= !state.error && state.list != null;
+             // Unanimated so the item animator doesn't fight the cascade.
+             if (cascade) state.list.adapter.update(false);
+@@ -834,6 +892,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             if (cascade) cascade(state.list);
+             if (refresh && state.refreshLayout != null) state.refreshLayout.setRefreshing(false);
+             if (page == 1 && state.list != null) state.list.post(() -> markVisibleRead(state));
++            if (page == ADDED && state.filterId != 0 && state.clientFilter && !state.error && !state.endReached && state.items.size() < 10 && state.autoPages < 5) {
++                state.autoPages++;
++                loadFeed(page, false);
++            }
+         }));
+         getConnectionsManager().bindRequestToGuid(requestId, classGuid);
+     }
+@@ -882,12 +944,14 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         position.date = max.date;
+         position.peer = max.peer_id;
+         position.id = max.id;
++        if (state.clientFilter) return;
+         if (!isNewer(position, state.readPosition)) return;
+         state.readPosition = position;
+         if (state.readRunnable != null) AndroidUtilities.cancelRunOnUIThread(state.readRunnable);
+         AndroidUtilities.runOnUIThread(state.readRunnable = () -> {
+             state.readRunnable = null;
+             TL_feed.TL_feed_readFeed req = new TL_feed.TL_feed_readFeed();
++            req.filter_id = state.filterId;
+             req.max_position = state.readPosition;
+             getConnectionsManager().sendRequest(req, (response, error) -> {
+                 if (response instanceof TLRPC.Updates) getMessagesController().processUpdates((TLRPC.Updates) response, false);
+@@ -1124,6 +1188,12 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         if (searchResultsVisible) return true;
+         if (pager == null || pager.isManualScrolling()) return false;
+         int[] location = new int[2];
++        if (folderTabs != null && folderTabs.getVisibility() == View.VISIBLE && folderTabs.getAlpha() > 0.1f) {
++            folderTabs.getLocationOnScreen(location);
++            if (event.getRawY() >= location[1] && event.getRawY() <= location[1] + folderTabs.getHeight()) {
++                return false;
++            }
++        }
+         simpleActionBar.getLocationOnScreen(location);
+         // Header gestures navigate the main tabs. Content gestures exhaust the feed pager first.
+         return event.getRawY() < location[1] + simpleActionBar.getHeight() || !pager.canScrollHorizontally(forward ? 1 : -1);
+@@ -1157,8 +1227,21 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         if (searchRunnable != null) AndroidUtilities.cancelRunOnUIThread(searchRunnable);
+         getNotificationCenter().removeObserver(this, NotificationCenter.channelNewsUpdated);
+         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
++        getNotificationCenter().removeObserver(this, NotificationCenter.dialogFiltersUpdated);
+         Bulletin.removeDelegate(this);
+         super.onFragmentDestroy();
++        for (int i = 0; i < folderFeeds.size(); i++) {
++            FeedState state = folderFeeds.valueAt(i);
++            if (state.readRunnable != null) {
++                AndroidUtilities.cancelRunOnUIThread(state.readRunnable);
++                state.readRunnable.run();
++            }
++            state.list = null;
++            state.scrollHelper = null;
++            state.refreshLayout = null;
++            state.emptyView = null;
++        }
++        folderFeeds.clear();
+         for (FeedState state : feeds) {
+             if (state.readRunnable != null) {
+                 AndroidUtilities.cancelRunOnUIThread(state.readRunnable);
+@@ -1194,13 +1277,23 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 report(feedEvent(page, message, "forward", "copy_link"));
+             })
+             .add(R.drawable.msg_forward, getString(R.string.Forward), () -> forward(page, message, messages));
++        boolean showAddToFolder = page == ADDED;
++        if (!showAddToFolder && message.getDialogId() < 0) {
++            TLRPC.Chat chat = getMessagesController().getChat(-message.getDialogId());
++            showAddToFolder = ChatObject.isChannelAndNotMegaGroup(chat) && (!ChatObject.isNotInChat(chat) || chat.in_news);
++        }
++        if (showAddToFolder) {
++            options.add(R.drawable.msg_addfolder, getString(R.string.FilterAddTo), () ->
++                tele.helpers.NewsFolders.showAddToFolderSheet(this, message.getDialogId(), null)
++            );
++        }
+         boolean showShot = tele.helpers.TeleShot.enabled();
+         if (showShot) {
+             options.add(R.drawable.msg_gallery, tele.helpers.TeleLowercase.lc("Shot"), () ->
+                 tele.ui.TeleNewsShotSheet.open(this, message, album)
+             );
+         }
+-        int items = (recommended ? 2 : 0) + 2 + (showShot ? 1 : 0);
++        int items = (recommended ? 2 : 0) + 2 + (showAddToFolder ? 1 : 0) + (showShot ? 1 : 0);
+         int gaps = recommended ? 1 : 0;
+         int menuHeight = dp(48) * items + dp(8) * gaps + dp(16);
+         // It rests between the header and the tab bar, never under their pills.
+@@ -1927,7 +2020,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         int next = position > current ? current + 1 : current - 1;
+         float collapse = AndroidUtilities.lerp(searchFieldCollapse(current), searchFieldCollapse(next), offset);
+         float height = dp(DialogsActivity.SEARCH_FIELD_HEIGHT);
+-        float top = getSearchFieldTop() - collapse;
++        float addedProgress = Math.max(0f, Math.min(1f, position));
++        float folderOffset = getFolderBarHeight() * addedProgress;
++        float top = getSearchFieldTop() + folderOffset - collapse;
+         // Searching, the pill rises into the header row as the tabs and the menu fade, as on the chat list.
+         float rowTop = getSearchFieldOpenTop();
+         searchField.setTranslationY(AndroidUtilities.lerp(top, rowTop, searchFieldOpen));
+@@ -1941,6 +2036,19 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         // In the header row it sits above the header, so its X and its text take the touches there.
+         searchField.setTranslationZ(searchFieldOpen > 0 ? dp(1) : 0);
+         float header = 1f - searchFieldOpen;
++        if (folderTabs != null) {
++            folderTabs.setTranslationY(getHeaderHeight() - dp(4));
++            float folderAlpha = hasFolderBar ? addedProgress * header : 0f;
++            folderTabs.setAlpha(folderAlpha);
++            folderTabs.setVisibility(folderAlpha > 0.01f ? View.VISIBLE : View.GONE);
++        }
++        if (headerFade != null) {
++            int fadeH = getHeaderHeight() + Math.round(folderOffset * header) + dp(8);
++            if (headerFade.getLayoutParams().height != fadeH) {
++                headerFade.getLayoutParams().height = fadeH;
++                headerFade.requestLayout();
++            }
++        }
+         if (tabs != null) {
+             // Alpha only: a scale's sub-pixel tail made the labels step a pixel as they settled. Taps are off while
+             // searching (canPerformActions), so the pill needs no visibility change either.
+@@ -2020,6 +2128,110 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         return view;
+     }
+ 
++    private FilterTabsView createFolderTabs(Context context) {
++        FilterTabsView view = new FilterTabsView(context, resourceProvider) {
++            @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
++                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
++                return super.onInterceptTouchEvent(ev);
++            }
++        };
++        view.setBlurredBackground(getBaseSimpleGlass().factory.create(view)
++            .setColorProvider(BlurredBackgroundProviderImpl.topPanelTabs(resourceProvider))
++            .setRadius(dp(18))
++            .setPadding(dp(6.666f)));
++        view.setPadding(0, dp(7), 0, dp(7));
++        view.setDelegate(new FilterTabsView.FilterTabsViewDelegate() {
++            @Override public void onPageSelected(FilterTabsView.Tab tab, boolean forward) {
++                selectFolder(tab.id);
++            }
++            @Override public void onPageScrolled(float progress) {}
++            @Override public void onSamePageSelected() {
++                onParentScrollToTop();
++            }
++            @Override public int getTabCounter(int tabId) {
++                return 0;
++            }
++            @Override public boolean didSelectTab(FilterTabsView.TabView tabView, boolean selected) {
++                return false;
++            }
++            @Override public boolean isTabMenuVisible() {
++                return false;
++            }
++            @Override public void onDeletePressed(int id) {}
++            @Override public void onPageReorder(int fromId, int toId) {}
++            @Override public boolean canPerformActions() {
++                return !searching && hasFolderBar;
++            }
++        });
++        view.setVisibility(View.GONE);
++        return view;
++    }
++
++    private void rebuildFolderTabs() {
++        if (folderTabs == null) return;
++        ArrayList<MessagesController.DialogFilter> folders = tele.helpers.NewsFolders.getNewsFolders(currentAccount);
++        boolean wasVisible = hasFolderBar;
++        hasFolderBar = !folders.isEmpty();
++        boolean selectedExists = selectedFolderId == 0;
++        folderTabs.removeTabs();
++        if (hasFolderBar) {
++            folderTabs.addTab(0, 0, getString(R.string.FilterAllChats), false, true, false);
++            for (MessagesController.DialogFilter filter : folders) {
++                folderTabs.addTab(filter.id, filter.id, filter.name, filter.entities, filter.title_noanimate, false, filter.locked);
++                if (filter.id == selectedFolderId) selectedExists = true;
++            }
++            folderTabs.finishAddingTabs(false);
++            if (!selectedExists) {
++                selectFolder(0);
++            }
++            folderTabs.selectTabWithId(selectedFolderId, 1f);
++        } else if (selectedFolderId != 0) {
++            selectFolder(0);
++        }
++        if (wasVisible != hasFolderBar) {
++            updateListPaddings();
++        } else {
++            updateSearchField();
++        }
++    }
++
++    private void selectFolder(int filterId) {
++        if (selectedFolderId == filterId) {
++            onParentScrollToTop();
++            return;
++        }
++        FeedState prev = feeds[ADDED];
++        folderFeeds.put(selectedFolderId, prev);
++        UniversalRecyclerView list = prev.list;
++        RecyclerAnimationScrollHelper scrollHelper = prev.scrollHelper;
++        FeedRefreshLayout refreshLayout = prev.refreshLayout;
++        prev.list = null;
++        prev.scrollHelper = null;
++        prev.refreshLayout = null;
++
++        FeedState next = folderFeeds.get(filterId);
++        if (next == null) {
++            next = new FeedState();
++            next.filterId = filterId;
++            next.clientFilter = filterId != 0 && !tele.helpers.NewsFolders.isServerFilter(filterId);
++            folderFeeds.put(filterId, next);
++        }
++        next.list = list;
++        next.scrollHelper = scrollHelper;
++        next.refreshLayout = refreshLayout;
++        feeds[ADDED] = next;
++        selectedFolderId = filterId;
++        if (folderTabs != null) folderTabs.selectTabWithId(filterId, 1f);
++        if (refreshLayout != null) refreshLayout.setRefreshing(next.loading && next.refreshing);
++        if (list != null) {
++            list.adapter.update(false);
++            list.scrollToPosition(0);
++        }
++        if (!next.loaded && !next.loading) {
++            loadFeed(ADDED, false);
++        }
++    }
++
+     /** Moves the tabs' indicator with a swipe, and settles it where the pager lands; a tapped tab animates its own. */
+     private void syncTabs() {
+         if (tabs == null || pager == null || tabs.isAnimatingIndicator()) return;
+diff --git a/TMessagesProj/src/main/java/tele/helpers/NewsFolders.kt b/TMessagesProj/src/main/java/tele/helpers/NewsFolders.kt
+new file mode 100644
+index 0000000000..7f74d949e0
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/NewsFolders.kt
+@@ -0,0 +1,295 @@
++package tele.helpers
++
++import android.content.Context
++import android.graphics.PorterDuff
++import android.graphics.PorterDuffColorFilter
++import android.text.SpannableStringBuilder
++import android.text.TextUtils
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.ChatObject
++import org.telegram.messenger.Emoji
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
++import org.telegram.messenger.NotificationCenter
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.BottomSheet
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.AnimatedEmojiSpan
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.CheckBox2
++import org.telegram.ui.Components.FolderDrawable
++import org.telegram.ui.Components.LayoutHelper
++import org.telegram.ui.FilterCreateActivity
++import java.util.ArrayList
++
++object NewsFolders {
++
++    @JvmStatic
++    fun getNewsFolders(account: Int): ArrayList<MessagesController.DialogFilter> {
++        val mc = MessagesController.getInstance(account)
++        val out = ArrayList<MessagesController.DialogFilter>()
++        for (filter in mc.dialogFilters) {
++            if (filter == null || filter.isDefault() || LocalFolders.isUnsorted(filter.id)) continue
++            if (hasChannelPotential(mc, filter)) {
++                out.add(filter)
++            }
++        }
++        return out
++    }
++
++    private fun hasChannelPotential(mc: MessagesController, filter: MessagesController.DialogFilter): Boolean {
++        if ((filter.flags and MessagesController.DIALOG_FILTER_FLAG_CHANNELS) != 0) return true
++        for (did in filter.alwaysShow) {
++            if (did < 0) {
++                val chat = mc.getChat(-did)
++                if (chat == null || ChatObject.isChannelAndNotMegaGroup(chat)) {
++                    return true
++                }
++            }
++        }
++        return false
++    }
++
++    @JvmStatic
++    fun findFilter(account: Int, filterId: Int): MessagesController.DialogFilter? {
++        if (filterId == 0) return null
++        val mc = MessagesController.getInstance(account)
++        for (filter in mc.dialogFilters) {
++            if (filter != null && filter.id == filterId) return filter
++        }
++        return null
++    }
++
++    @JvmStatic
++    fun isServerFilter(filterId: Int): Boolean {
++        return filterId != 0 && !LocalFolders.isLocal(filterId) && !LocalFolders.isUnsorted(filterId)
++    }
++
++    @JvmStatic
++    fun matchesFolder(account: Int, filter: MessagesController.DialogFilter?, dialogId: Long): Boolean {
++        if (filter == null) return true
++        if (filter.neverShow.contains(dialogId)) return false
++        if (filter.alwaysShow.contains(dialogId)) return true
++        if ((filter.flags and MessagesController.DIALOG_FILTER_FLAG_CHANNELS) == 0) return false
++        if (dialogId >= 0) return false
++        val mc = MessagesController.getInstance(account)
++        val chat = mc.getChat(-dialogId)
++        if (!ChatObject.isChannelAndNotMegaGroup(chat)) return false
++        val dialog = mc.dialogs_dict.get(dialogId)
++        if (dialog != null && dialog.folder_id != 0 && (filter.flags and MessagesController.DIALOG_FILTER_FLAG_EXCLUDE_ARCHIVED) != 0) {
++            return false
++        }
++        if ((filter.flags and MessagesController.DIALOG_FILTER_FLAG_EXCLUDE_MUTED) != 0 && mc.isDialogMuted(dialogId, 0)) {
++            return false
++        }
++        return true
++    }
++
++    @JvmStatic
++    fun matchesFolderId(account: Int, filterId: Int, dialogId: Long): Boolean {
++        if (filterId == 0) return true
++        val filter = findFilter(account, filterId) ?: return false
++        return matchesFolder(account, filter, dialogId)
++    }
++
++    @JvmStatic
++    fun showAddToFolderSheet(fragment: BaseFragment?, dialogId: Long, onChanged: Runnable?) {
++        val context = fragment?.parentActivity ?: return
++        val account = fragment.currentAccount
++        val mc = MessagesController.getInstance(account)
++        val resourcesProvider = fragment.resourceProvider
++
++        val filters = ArrayList<MessagesController.DialogFilter>()
++        for (f in mc.dialogFilters) {
++            if (f == null || f.isDefault() || LocalFolders.isUnsorted(f.id)) continue
++            filters.add(f)
++        }
++
++        val sheet = BottomSheet(context, false, resourcesProvider)
++        sheet.fixNavigationBar()
++
++        val root = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(0, dp(4f), 0, dp(8f))
++        }
++
++        val titleView = TextView(context).apply {
++            text = LocaleController.getString(R.string.FilterAddTo)
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
++            typeface = AndroidUtilities.bold()
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider))
++            setPadding(dp(22f), dp(14f), dp(22f), dp(10f))
++            gravity = Gravity.CENTER_VERTICAL or if (LocaleController.isRTL) Gravity.RIGHT else Gravity.LEFT
++        }
++        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++
++        val listContainer = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++        }
++
++        for (filter in filters) {
++            val initiallyIncluded = matchesFolder(account, filter, dialogId)
++            val row = createFolderRow(context, filter, initiallyIncluded, resourcesProvider)
++            row.setOnClickListener {
++                val nowIncluded = matchesFolder(account, filter, dialogId)
++                toggleChannelInFilter(fragment, filter, dialogId, !nowIncluded, onChanged)
++                sheet.dismiss()
++            }
++            listContainer.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48))
++        }
++
++        val createRow = createNewFolderRow(context, resourcesProvider)
++        createRow.setOnClickListener {
++            sheet.dismiss()
++            val alwaysShow = ArrayList<Long>()
++            alwaysShow.add(dialogId)
++            fragment.presentFragment(FilterCreateActivity(null, alwaysShow))
++        }
++        listContainer.addView(createRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48))
++
++        val scroll = ScrollView(context).apply {
++            addView(listContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++        }
++        root.addView(scroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++
++        sheet.setCustomView(root)
++        fragment.showDialog(sheet)
++    }
++
++    private fun createFolderRow(
++        context: Context,
++        filter: MessagesController.DialogFilter,
++        checked: Boolean,
++        resourcesProvider: Theme.ResourcesProvider?
++    ): LinearLayout {
++        val row = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(20f), 0, dp(20f), 0)
++            background = Theme.getSelectorDrawable(false)
++        }
++
++        val iconView = android.widget.ImageView(context).apply {
++            val drawable = FolderDrawable(context, R.drawable.msg_folders, filter.color)
++            setImageDrawable(drawable)
++        }
++        row.addView(iconView, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 18, 0))
++
++        val title = AnimatedEmojiSpan.TextViewEmojis(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
++            setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider))
++            setEmojiColor(Theme.getColor(Theme.key_featuredStickers_addButton, resourcesProvider))
++            setSingleLine(true)
++            ellipsize = TextUtils.TruncateAt.END
++            var text: CharSequence = SpannableStringBuilder(filter.name)
++            text = Emoji.replaceEmoji(text, paint.fontMetricsInt, false)
++            text = MessageObject.replaceAnimatedEmoji(text, filter.entities, paint.fontMetricsInt)
++            setText(text)
++        }
++        row.addView(title, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL))
++
++        val checkBox = CheckBox2(context, 21, resourcesProvider).apply {
++            setColor(Theme.key_radioBackgroundChecked, Theme.key_checkboxDisabled, Theme.key_checkboxCheck)
++            setDrawUnchecked(false)
++            setChecked(checked, false)
++            setDrawBackgroundAsArc(10)
++            isClickable = false
++        }
++        row.addView(checkBox, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 12, 0, 0, 0))
++        return row
++    }
++
++    private fun createNewFolderRow(
++        context: Context,
++        resourcesProvider: Theme.ResourcesProvider?
++    ): LinearLayout {
++        val row = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(20f), 0, dp(20f), 0)
++            background = Theme.getSelectorDrawable(false)
++        }
++        val accent = Theme.getColor(Theme.key_dialogTextBlue2, resourcesProvider)
++        val iconView = android.widget.ImageView(context).apply {
++            val drawable = context.resources.getDrawable(R.drawable.msg_addfolder).mutate()
++            drawable.colorFilter = PorterDuffColorFilter(accent, PorterDuff.Mode.MULTIPLY)
++            setImageDrawable(drawable)
++        }
++        row.addView(iconView, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 18, 0))
++
++        val title = TextView(context).apply {
++            text = LocaleController.getString(R.string.CreateNewFilter)
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
++            setTextColor(accent)
++            setSingleLine(true)
++            ellipsize = TextUtils.TruncateAt.END
++        }
++        row.addView(title, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL))
++        return row
++    }
++
++    private fun toggleChannelInFilter(
++        fragment: BaseFragment,
++        filter: MessagesController.DialogFilter,
++        dialogId: Long,
++        add: Boolean,
++        onChanged: Runnable?
++    ) {
++        val includeChannelsByFlag = (filter.flags and MessagesController.DIALOG_FILTER_FLAG_CHANNELS) != 0
++        if (add) {
++            filter.neverShow.remove(dialogId)
++            if (!includeChannelsByFlag && !filter.alwaysShow.contains(dialogId)) {
++                filter.alwaysShow.add(dialogId)
++            }
++        } else {
++            filter.alwaysShow.remove(dialogId)
++            if (includeChannelsByFlag && !filter.neverShow.contains(dialogId)) {
++                filter.neverShow.add(dialogId)
++            }
++        }
++
++        FilterCreateActivity.saveFilterToServer(
++            filter,
++            filter.flags,
++            filter.name,
++            filter.entities,
++            filter.title_noanimate,
++            filter.color,
++            filter.alwaysShow,
++            filter.neverShow,
++            filter.pinnedDialogs,
++            false,
++            false,
++            true,
++            true,
++            false,
++            fragment
++        ) {
++            val chat = MessagesController.getInstance(fragment.currentAccount).getChat(-dialogId)
++            val chatTitle = chat?.title ?: ""
++            val folderName = filter.name ?: ""
++            val text = AndroidUtilities.replaceTags(
++                if (add) {
++                    LocaleController.formatString(R.string.FilterChatAddedToExisting, chatTitle, folderName)
++                } else {
++                    LocaleController.formatString(R.string.FilterChatRemovedFrom, chatTitle, folderName)
++                }
++            )
++            BulletinFactory.of(fragment)
++                .createSimpleBulletin(if (add) R.raw.folder_in else R.raw.folder_out, text)
++                .show()
++            NotificationCenter.getInstance(fragment.currentAccount).postNotificationName(NotificationCenter.dialogFiltersUpdated)
++            onChanged?.run()
++        }
++    }
++}
