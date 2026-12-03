@@ -674,6 +674,7 @@ Adds a Shot action to `NewsActivity` post menus when Shot is enabled, opening a 
 | patch |
 |---|
 | [`0394-feat-add-shot-for-news-feed-cards.patch`](../patches/android/0394-feat-add-shot-for-news-feed-cards.patch) |
+| [`0406-feat-truncate-long-News-Shot-posts-by-default-with-F.patch`](../patches/android/0406-feat-truncate-long-News-Shot-posts-by-default-with-F.patch) |
 
 <a id="a036"></a>
 
