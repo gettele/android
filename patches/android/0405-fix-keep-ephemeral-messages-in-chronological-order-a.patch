@@ -1,0 +1,565 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Thu, 3 Dec 2026 17:10:24 +0300
+Subject: [PATCH] fix: keep ephemeral messages in chronological order across
+ loads
+
+---
+ .../messenger/MessagesController.java         |  27 +-
+ .../telegram/messenger/MessagesStorage.java   | 339 ++++++++++++++----
+ .../messenger/SendMessagesHelper.java         |  12 +-
+ .../java/org/telegram/ui/ChatActivity.java    |  23 +-
+ 4 files changed, 319 insertions(+), 82 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index af14209653..e6972b3569 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -10235,6 +10235,31 @@ public class MessagesController extends BaseController implements NotificationCe
+             });
+             return;
+         }
++        if (!isCache && needProcess && mode == ChatActivity.MODE_DEFAULT && dialogId < 0 && !DialogObject.isEncryptedDialog(dialogId)) {
++            final int prevUsersSize = messagesRes.users.size();
++            final int prevChatsSize = messagesRes.chats.size();
++            getMessagesStorage().appendEphemeralMessagesForLoaded(messagesRes, dialogId, threadMessageId, load_type, max_id, last_message_id, isEnd, () -> {
++                for (int a = prevUsersSize; a < messagesRes.users.size(); a++) {
++                    final TLRPC.User u = messagesRes.users.get(a);
++                    extendUserChatFromMessage(dialogId, u, messagesRes.messages);
++                    usersDict.put(u.id, u);
++                }
++                for (int a = prevChatsSize; a < messagesRes.chats.size(); a++) {
++                    final TLRPC.Chat c = messagesRes.chats.get(a);
++                    extendUserChatFromMessage(dialogId, c, messagesRes.messages);
++                    chatsDict.put(c.id, c);
++                }
++                finishProcessLoadedMessages(messagesRes, resCount, dialogId, count, max_id, isCache, classGuid, first_unread, last_message_id, unread_count, last_date, load_type, isEnd, mode, threadMessageId, loadIndex, queryFromServer, mentionsCount, needProcess, loaderLogger, t1, startProcessTime, usersDict, chatsDict);
++            });
++            return;
++        }
++        finishProcessLoadedMessages(messagesRes, resCount, dialogId, count, max_id, isCache, classGuid, first_unread, last_message_id, unread_count, last_date, load_type, isEnd, mode, threadMessageId, loadIndex, queryFromServer, mentionsCount, needProcess, loaderLogger, t1, startProcessTime, usersDict, chatsDict);
++    }
++
++    private void finishProcessLoadedMessages(TLRPC.messages_Messages messagesRes, int resCount, long dialogId, int count, int max_id, boolean isCache, int classGuid,
++                                             int first_unread, int last_message_id, int unread_count, int last_date, int load_type, boolean isEnd, int mode, long threadMessageId, int loadIndex, boolean queryFromServer, int mentionsCount, boolean needProcess, Timer loaderLogger,
++                                             Timer.Task t1, long startProcessTime, LongSparseArray<TLRPC.User> usersDict, LongSparseArray<TLRPC.Chat> chatsDict) {
++        final int size = messagesRes.messages.size();
+         final ArrayList<MessageObject> objects = new ArrayList<>();
+         final ArrayList<Integer> messagesToReload = new ArrayList<>();
+         final HashMap<String, ArrayList<MessageObject>> webpagesToReload = new HashMap<>();
+@@ -10341,7 +10366,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                 if (queryFromServer && load_type == LOAD_FROM_UNREAD) {
+                     for (int a = 0; a < messagesRes.messages.size(); a++) {
+                         TLRPC.Message message = messagesRes.messages.get(a);
+-                        if ((!message.out || message.from_scheduled) && message.id > first_unread && message.id < first_unread_final) {
++                        if ((!message.out || message.from_scheduled) && !MessageObject.isEphemeralMessageId(message.id) && message.id > first_unread && message.id < first_unread_final) {
+                             first_unread_final = message.id;
+                         }
+                     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
+index 53cb9991a6..35257cf31c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
+@@ -9460,8 +9460,6 @@ public class MessagesStorage extends BaseController {
+                     cursor = null;
+                 }
+             } else {
+-                boolean withEphemeralMessages = false;
+-
+                 if (!DialogObject.isEncryptedDialog(dialogId)) {
+                     if (load_type == LOAD_AROUND_MESSAGE && minDate == 0) {
+                         if (threadMessageId == 0) {
+@@ -9485,7 +9483,6 @@ public class MessagesStorage extends BaseController {
+                         }
+                     } else if (load_type != LOAD_FORWARD && load_type != LOAD_AROUND_MESSAGE && load_type != LOAD_AROUND_DATE && minDate == 0) {
+                         if (load_type == LOAD_FROM_UNREAD) {
+-                            withEphemeralMessages = true;
+                             if (threadMessageId == 0) {
+                                 cursor = database.queryFinalized("SELECT inbox_max, unread_count, date, unread_count_i FROM dialogs WHERE did = " + dialogId);
+                                 if (cursor.next()) {
+@@ -10118,64 +10115,7 @@ public class MessagesStorage extends BaseController {
+                     cursor = null;
+                 }
+ 
+-                if (withEphemeralMessages && dialogId < 0) {
+-                    ArrayList<TL_ephemeral.EphemeralMessage> ephemeralMessages = getEphemeralMessagesInternal(dialogId, threadMessageId);
+-                    if (ephemeralMessages != null && !ephemeralMessages.isEmpty()) {
+-                        final SparseArray<Object> containedMessages = new SparseArray<>(res.messages.size());
+-                        for (TLRPC.Message message : res.messages) {
+-                            containedMessages.append(message.id, new Object());
+-                        }
+-                        for (TL_ephemeral.EphemeralMessage ephemeralMessage : ephemeralMessages) {
+-                            TLRPC.Message convetedEphemeralMessage = EphemeralMessagesHelper.convertEphemeralToFakeDefault(ephemeralMessage);
+-                            if (containedMessages.indexOfKey(convetedEphemeralMessage.id) >= 0) {
+-                                continue;
+-                            }
+-                            addUsersAndChatsFromMessage(convetedEphemeralMessage, usersToLoad, chatsToLoad, animatedEmojiToLoad);
+-                            res.messages.add(convetedEphemeralMessage);
+-                            messagesCount++;
+-                        }
+-                    }
+-                }
+-
+-                Collections.sort(res.messages, (lhs, rhs) -> {
+-                    if (MessageObject.isEphemeralMessageId(lhs.id) || MessageObject.isEphemeralMessageId(rhs.id)) {
+-                        if (lhs.date > rhs.date) {
+-                            return -1;
+-                        } else if (lhs.date < rhs.date) {
+-                            return 1;
+-                        } else if (MessageObject.isEphemeralMessageId(lhs.id) && !MessageObject.isEphemeralMessageId(rhs.id)) {
+-                            return -1;
+-                        } else if (!MessageObject.isEphemeralMessageId(lhs.id) && MessageObject.isEphemeralMessageId(rhs.id)) {
+-                            return 1;
+-                        } else if (lhs.id > rhs.id) {
+-                            return 1;
+-                        } else if (lhs.id < rhs.id) {
+-                            return -1;
+-                        }
+-                        return 0;
+-                    }
+-
+-                    if (lhs.id > 0 && rhs.id > 0) {
+-                        if (lhs.id > rhs.id) {
+-                            return -1;
+-                        } else if (lhs.id < rhs.id) {
+-                            return 1;
+-                        }
+-                    } else if (lhs.id < 0 && rhs.id < 0) {
+-                        if (lhs.id < rhs.id) {
+-                            return -1;
+-                        } else if (lhs.id > rhs.id) {
+-                            return 1;
+-                        }
+-                    } else {
+-                        if (lhs.date > rhs.date) {
+-                            return -1;
+-                        } else if (lhs.date < rhs.date) {
+-                            return 1;
+-                        }
+-                    }
+-                    return 0;
+-                });
++                sortMessagesWithEphemeral(res.messages);
+ 
+                 if (!DialogObject.isEncryptedDialog(dialogId)) {
+                     final SparseIntArray anchorBindings = ephemeralWelcomeAnchorsState.getAnchorBindings(dialogId);
+@@ -10205,6 +10145,9 @@ public class MessagesStorage extends BaseController {
+                     if ((load_type == 4 || load_type == 3) && res.messages.size() == 1) {
+                         res.messages.clear();
+                     }
++                    if (dialogId < 0 && processMessages && minDate == 0 && !res.messages.isEmpty()) {
++                        appendEphemeralMessagesInternal(res, dialogId, threadMessageId, load_type, max_id, last_message_id, isEnd, usersToLoad, chatsToLoad, animatedEmojiToLoad);
++                    }
+                 }
+                 if (mentions_unread != 0) {
+                     if (threadMessageId == 0) {
+@@ -12228,8 +12171,8 @@ public class MessagesStorage extends BaseController {
+                     final int topicId = (int) MessageObject.getTopicId(currentAccount, message, getForumTypeFlags(message.dialog_id));
+                     if (ephemeralMessages == null) {
+                         ephemeralMessages = new ArrayList<>();
+-                        ephemeralMessages.add(EphemeralMessagesHelper.convertFakeDefaultToEphemeral(message, topicId));
+                     }
++                    ephemeralMessages.add(EphemeralMessagesHelper.convertFakeDefaultToEphemeral(message, topicId));
+                 }
+             }
+             if (ephemeralMessages != null) {
+@@ -13985,22 +13928,276 @@ public class MessagesStorage extends BaseController {
+         return deletedMessages;
+     }
+ 
++    public static void sortMessagesWithEphemeral(ArrayList<TLRPC.Message> messages) {
++        Collections.sort(messages, (lhs, rhs) -> {
++            final boolean lhsEph = MessageObject.isEphemeralMessageId(lhs.id);
++            final boolean rhsEph = MessageObject.isEphemeralMessageId(rhs.id);
++            if (lhsEph || rhsEph) {
++                if (lhs.date > rhs.date) {
++                    return -1;
++                } else if (lhs.date < rhs.date) {
++                    return 1;
++                } else if (lhsEph && !rhsEph) {
++                    return -1;
++                } else if (!lhsEph && rhsEph) {
++                    return 1;
++                } else if (lhs.out != rhs.out) {
++                    return lhs.out ? 1 : -1;
++                } else if (lhs.id > rhs.id) {
++                    return -1;
++                } else if (lhs.id < rhs.id) {
++                    return 1;
++                }
++                return 0;
++            }
++
++            if (lhs.id > 0 && rhs.id > 0) {
++                if (lhs.id > rhs.id) {
++                    return -1;
++                } else if (lhs.id < rhs.id) {
++                    return 1;
++                }
++            } else if (lhs.id < 0 && rhs.id < 0) {
++                if (lhs.id < rhs.id) {
++                    return -1;
++                } else if (lhs.id > rhs.id) {
++                    return 1;
++                }
++            } else {
++                if (lhs.date > rhs.date) {
++                    return -1;
++                } else if (lhs.date < rhs.date) {
++                    return 1;
++                }
++            }
++            return 0;
++        });
++    }
++
++    public void appendEphemeralMessagesForLoaded(
++            TLRPC.messages_Messages messagesRes,
++            long dialogId,
++            long threadMessageId,
++            int load_type,
++            int max_id,
++            int last_message_id,
++            boolean isEnd,
++            Runnable onDone
++    ) {
++        storageQueue.postRunnable(() -> {
++            appendEphemeralMessagesInternal(messagesRes, dialogId, threadMessageId, load_type, max_id, last_message_id, isEnd, null, null, null);
++            Utilities.stageQueue.postRunnable(onDone);
++        });
++    }
++
++    private int getMessageDateInternal(long dialogId, long topicId, int messageId) {
++        if (messageId <= 0 || MessageObject.isEphemeralMessageId(messageId)) {
++            return 0;
++        }
++        SQLiteCursor cursor = null;
++        try {
++            if (topicId != 0) {
++                cursor = database.queryFinalized("SELECT date FROM messages_topics WHERE uid = ? AND topic_id = ? AND mid = ? LIMIT 1", dialogId, topicId, messageId);
++            } else {
++                cursor = database.queryFinalized("SELECT date FROM messages_v2 WHERE uid = ? AND mid = ? LIMIT 1", dialogId, messageId);
++            }
++            if (cursor.next()) {
++                return cursor.intValue(0);
++            }
++        } catch (Exception e) {
++            checkSQLException(e);
++        } finally {
++            if (cursor != null) {
++                cursor.dispose();
++            }
++        }
++        return 0;
++    }
++
++    private int getMaxRegularMessageIdInternal(long dialogId, long topicId) {
++        SQLiteCursor cursor = null;
++        try {
++            if (topicId != 0) {
++                cursor = database.queryFinalized("SELECT max(mid) FROM messages_topics WHERE uid = ? AND topic_id = ? AND mid > 0 AND mid < 1610612736", dialogId, topicId);
++            } else {
++                cursor = database.queryFinalized("SELECT max(mid) FROM messages_v2 WHERE uid = ? AND mid > 0 AND mid < 1610612736", dialogId);
++            }
++            if (cursor.next()) {
++                return cursor.intValue(0);
++            }
++        } catch (Exception e) {
++            checkSQLException(e);
++        } finally {
++            if (cursor != null) {
++                cursor.dispose();
++            }
++        }
++        return 0;
++    }
++
++    private void appendEphemeralMessagesInternal(
++            TLRPC.messages_Messages res,
++            long dialogId,
++            long threadMessageId,
++            int load_type,
++            int max_id,
++            int last_message_id,
++            boolean isEnd,
++            ArrayList<Long> usersToLoad,
++            ArrayList<Long> chatsToLoad,
++            ArrayList<Long> animatedEmojiToLoad
++    ) {
++        int regularMinDate = Integer.MAX_VALUE;
++        int regularMaxDate = Integer.MIN_VALUE;
++        int regularMaxId = Integer.MIN_VALUE;
++        for (int a = 0, N = res.messages.size(); a < N; a++) {
++            TLRPC.Message msg = res.messages.get(a);
++            if (msg.date > 0) {
++                if (msg.date < regularMinDate) {
++                    regularMinDate = msg.date;
++                }
++                if (msg.date > regularMaxDate) {
++                    regularMaxDate = msg.date;
++                }
++            }
++            if (msg.id > 0 && !MessageObject.isEphemeralMessageId(msg.id) && msg.id > regularMaxId) {
++                regularMaxId = msg.id;
++            }
++        }
++
++        final int fromDate;
++        final int toDate;
++        if (regularMinDate == Integer.MAX_VALUE) {
++            if (load_type == LOAD_FROM_UNREAD || (load_type == LOAD_BACKWARD && max_id == 0)) {
++                fromDate = 0;
++                toDate = Integer.MAX_VALUE;
++            } else if (load_type == LOAD_BACKWARD && max_id > 0) {
++                int anchorDate = getMessageDateInternal(dialogId, threadMessageId, max_id);
++                if (anchorDate <= 0) {
++                    return;
++                }
++                fromDate = 0;
++                toDate = anchorDate;
++            } else {
++                return;
++            }
++        } else {
++            final boolean atBottom;
++            if (load_type == LOAD_BACKWARD) {
++                atBottom = max_id == 0;
++            } else {
++                int topRegularId = (last_message_id > 0 && !MessageObject.isEphemeralMessageId(last_message_id))
++                        ? last_message_id
++                        : getMaxRegularMessageIdInternal(dialogId, threadMessageId);
++                atBottom = topRegularId <= 0 || regularMaxId >= topRegularId;
++            }
++
++            if (isEnd) {
++                fromDate = 0;
++            } else if (load_type == LOAD_FORWARD && max_id > 0) {
++                int anchorDate = getMessageDateInternal(dialogId, threadMessageId, max_id);
++                fromDate = anchorDate > 0 ? Math.min(anchorDate, regularMinDate) : regularMinDate;
++            } else {
++                fromDate = regularMinDate;
++            }
++
++            if (atBottom) {
++                toDate = Integer.MAX_VALUE;
++            } else if (load_type == LOAD_BACKWARD && max_id > 0) {
++                int anchorDate = getMessageDateInternal(dialogId, threadMessageId, max_id);
++                toDate = anchorDate > 0 ? Math.max(anchorDate, regularMaxDate) : regularMaxDate;
++            } else {
++                toDate = regularMaxDate;
++            }
++        }
++
++        ArrayList<TL_ephemeral.EphemeralMessage> ephemeralMessages = getEphemeralMessagesInternal(dialogId, threadMessageId, fromDate, toDate);
++        if (ephemeralMessages == null || ephemeralMessages.isEmpty()) {
++            return;
++        }
++
++        final boolean loadEntitiesLocally = usersToLoad == null;
++        if (loadEntitiesLocally) {
++            usersToLoad = new ArrayList<>();
++            chatsToLoad = new ArrayList<>();
++            animatedEmojiToLoad = new ArrayList<>();
++        }
++
++        final SparseArray<Object> containedMessages = new SparseArray<>(res.messages.size());
++        for (int a = 0, N = res.messages.size(); a < N; a++) {
++            containedMessages.put(res.messages.get(a).id, Boolean.TRUE);
++        }
++        boolean added = false;
++        for (TL_ephemeral.EphemeralMessage ephemeralMessage : ephemeralMessages) {
++            TLRPC.Message convertedEphemeralMessage = EphemeralMessagesHelper.convertEphemeralToFakeDefault(ephemeralMessage);
++            if (containedMessages.indexOfKey(convertedEphemeralMessage.id) >= 0) {
++                continue;
++            }
++            addUsersAndChatsFromMessage(convertedEphemeralMessage, usersToLoad, chatsToLoad, animatedEmojiToLoad);
++            res.messages.add(convertedEphemeralMessage);
++            containedMessages.put(convertedEphemeralMessage.id, Boolean.TRUE);
++            added = true;
++        }
++        if (!added) {
++            return;
++        }
++
++        sortMessagesWithEphemeral(res.messages);
++
++        if (loadEntitiesLocally) {
++            try {
++                if (!usersToLoad.isEmpty()) {
++                    getUsersInternal(usersToLoad, res.users);
++                }
++                if (!chatsToLoad.isEmpty()) {
++                    getChatsInternal(TextUtils.join(",", chatsToLoad), res.chats);
++                }
++                if (!animatedEmojiToLoad.isEmpty()) {
++                    if (res.animatedEmoji == null) {
++                        res.animatedEmoji = new ArrayList<>();
++                    }
++                    getAnimatedEmoji(TextUtils.join(",", animatedEmojiToLoad), res.animatedEmoji);
++                }
++            } catch (Exception e) {
++                checkSQLException(e);
++            }
++        }
++    }
++
+     public void getEphemeralMessages(long dialogId, long topicId, Utilities.Callback<ArrayList<TL_ephemeral.EphemeralMessage>> callback) {
+         executeInStorageQueue(() -> AndroidUtilities.runOnUIThread(() -> callback.run(getEphemeralMessagesInternal(dialogId, topicId))));
+     }
+ 
+     private ArrayList<TL_ephemeral.EphemeralMessage> getEphemeralMessagesInternal(long dialogId, long topicId) {
++        return getEphemeralMessagesInternal(dialogId, topicId, 0, Integer.MAX_VALUE);
++    }
++
++    private ArrayList<TL_ephemeral.EphemeralMessage> getEphemeralMessagesInternal(long dialogId, long topicId, int fromDate, int toDate) {
+         ArrayList<TL_ephemeral.EphemeralMessage> result = new ArrayList<>();
+         SQLiteCursor cursor = null;
+         try {
+-            int minDate = getConnectionsManager().getCurrentTime() - 2 * 24 * 60 * 60;
+-            cursor = database.queryFinalized(
+-                    "SELECT data FROM ephemeral_messages " +
+-                            "WHERE dialog_id = ? AND topic_id = ? AND date >= ? " +
+-                            "ORDER BY date DESC LIMIT 30",
+-                    dialogId,
+-                    topicId,
+-                    minDate);
++            int minDate = Math.max(getConnectionsManager().getCurrentTime() - 2 * 24 * 60 * 60, fromDate);
++            if (toDate > 0 && toDate < Integer.MAX_VALUE) {
++                if (minDate > toDate) {
++                    return result;
++                }
++                cursor = database.queryFinalized(
++                        "SELECT data FROM ephemeral_messages " +
++                                "WHERE dialog_id = ? AND topic_id = ? AND date >= ? AND date <= ? " +
++                                "ORDER BY date DESC, id DESC LIMIT 30",
++                        dialogId,
++                        topicId,
++                        minDate,
++                        toDate);
++            } else {
++                cursor = database.queryFinalized(
++                        "SELECT data FROM ephemeral_messages " +
++                                "WHERE dialog_id = ? AND topic_id = ? AND date >= ? " +
++                                "ORDER BY date DESC, id DESC LIMIT 30",
++                        dialogId,
++                        topicId,
++                        minDate);
++            }
+ 
+             while (cursor.next()) {
+                 TL_ephemeral.EphemeralMessage message = cursor.tlObjectValue(0, TL_ephemeral.EphemeralMessage::TLdeserialize, false);
+@@ -19415,7 +19612,7 @@ public class MessagesStorage extends BaseController {
+         return isForum(dialogId, FORUM_TYPE_DIRECT);
+     }
+ 
+-    private int getForumTypeFlags(long dialogId) {
++    public int getForumTypeFlags(long dialogId) {
+         int value = dialogIsForumTyped.get(dialogId, -1);
+         if (value == -1) {
+             value = 0;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index e015448ef6..3c563f6c2e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -2973,7 +2973,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                                                         final long dialogId = MessageObject.getPeerId(newMsgObj1.peer_id);
+                                                         final ArrayList<Integer> messagesToDelete = new ArrayList<>(1);
+                                                         messagesToDelete.add(newMsgObj1.id);
+-                                                        getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj1, 0));
++                                                        getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj1, getMessagesStorage().getForumTypeFlags(dialogId)));
+                                                         getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, -dialogId, messagesToDelete, null);
+                                                         AndroidUtilities.runOnUIThread(() -> getMessagesController().markDialogMessageAsDeleted(dialogId, messagesToDelete));
+                                                     }
+@@ -8079,6 +8079,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                                 }
+                                 existFlags = msgObj.getMediaExistanceFlags();
+                                 newMsgObj.id = message.id;
++                                if (MessageObject.isEphemeral(message) && message.date > 0) {
++                                    newMsgObj.date = message.date;
++                                }
+                                 newMsgObj.quick_reply_shortcut_id = message.quick_reply_shortcut_id;
+                                 if (newMsgObj.quick_reply_shortcut_id != 0) {
+                                     newMsgObj.flags |= 1073741824;
+@@ -8125,7 +8128,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                                     final long dialogId = MessageObject.getPeerId(newMsgObj.peer_id);
+                                     final ArrayList<Integer> messagesToDelete = new ArrayList<>(1);
+                                     messagesToDelete.add(newMsgObj.id);
+-                                    getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj, 0));
++                                    getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj, getMessagesStorage().getForumTypeFlags(dialogId)));
+                                     getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, -dialogId, messagesToDelete, null);
+                                     AndroidUtilities.runOnUIThread(() -> getMessagesController().markDialogMessageAsDeleted(dialogId, messagesToDelete));
+                                 }
+@@ -8627,6 +8630,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                                 updateMediaPaths(msgObj, message, message.id, originalPath, false, params);
+                                 existFlags = msgObj.getMediaExistanceFlags();
+                                 newMsgObj.id = message.id;
++                                if (MessageObject.isEphemeral(message) && message.date > 0) {
++                                    newMsgObj.date = message.date;
++                                }
+                             } else {
+                                 isSentError = true;
+                                 existFlags = 0;
+@@ -8686,7 +8692,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                                         final long dialogId = MessageObject.getPeerId(newMsgObj.peer_id);
+                                         final ArrayList<Integer> messagesToDelete = new ArrayList<>(1);
+                                         messagesToDelete.add(newMsgObj.id);
+-                                        getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj, 0));
++                                        getMessagesStorage().markMessagesAsDeleted(dialogId, messagesToDelete, false, false, mode, (int) MessageObject.getTopicId(currentAccount, newMsgObj, getMessagesStorage().getForumTypeFlags(dialogId)));
+                                         getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, -dialogId, messagesToDelete, null);
+                                         AndroidUtilities.runOnUIThread(() -> getMessagesController().markDialogMessageAsDeleted(dialogId, messagesToDelete));
+                                     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index b926e12da0..b188e74119 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -23142,8 +23142,9 @@ public class ChatActivity extends BaseFragment implements
+                 if (isTopic) {
+                     if (first_unread_id == 0) {
+                         for (int i = messArr.size() - 1; i >= 0; i--) {
+-                            if (messArr.get(i).getId() > threadMaxInboxReadId) {
+-                                first_unread_id = messArr.get(i).getId();
++                            int mid = messArr.get(i).getId();
++                            if (!MessageObject.isEphemeralMessageId(mid) && mid > threadMaxInboxReadId) {
++                                first_unread_id = mid;
+                                 break;
+                             }
+                         }
+@@ -23247,6 +23248,9 @@ public class ChatActivity extends BaseFragment implements
+             for (int a = 0, N = messArr.size(); a < N; a++) {
+                 MessageObject message = messArr.get(a);
+                 int mid = message.getId();
++                if (MessageObject.isEphemeralMessageId(mid)) {
++                    continue;
++                }
+                 if (mid == loaded_max_id) {
+                     hasMaxId = true;
+                 }
+@@ -28084,10 +28088,12 @@ public class ChatActivity extends BaseFragment implements
+                 addToPolls(obj, null);
+                 obj.checkLayout();
+                 currentMaxDate = Math.max(currentMaxDate, obj.messageOwner.date);
+-                if (messageId > 0) {
+-                    last_message_id = Math.max(last_message_id, messageId);
+-                } else if (currentEncryptedChat != null) {
+-                    last_message_id = Math.min(last_message_id, messageId);
++                if (!MessageObject.isEphemeralMessageId(messageId)) {
++                    if (messageId > 0) {
++                        last_message_id = Math.max(last_message_id, messageId);
++                    } else if (currentEncryptedChat != null) {
++                        last_message_id = Math.min(last_message_id, messageId);
++                    }
+                 }
+ 
+                 if (threadMessageId == 0 || isTopic) {
+@@ -28260,7 +28266,10 @@ public class ChatActivity extends BaseFragment implements
+                         for (int b = 0; b < size; b++) {
+                             final MessageObject lastMessage = messages.get(b);
+                             if (lastMessage.type >= 0 && lastMessage.messageOwner.date > 0) {
+-                                if (chatMode != MODE_SCHEDULED && lastMessage.messageOwner.id > 0 && obj.messageOwner.id > 0 && lastMessage.messageOwner.id < obj.messageOwner.id || lastMessage.messageOwner.date < obj.messageOwner.date || lastMessage.messageOwner.date == obj.messageOwner.date) {
++                                final boolean lastEph = MessageObject.isEphemeralMessageId(lastMessage.messageOwner.id);
++                                final boolean objEph = MessageObject.isEphemeralMessageId(obj.messageOwner.id);
++                                final boolean sameIdSpace = lastEph == objEph && (!lastEph || lastMessage.isOut() == obj.isOut());
++                                if (chatMode != MODE_SCHEDULED && sameIdSpace && lastMessage.messageOwner.id > 0 && obj.messageOwner.id > 0 && lastMessage.messageOwner.id < obj.messageOwner.id || lastMessage.messageOwner.date < obj.messageOwner.date || lastMessage.messageOwner.date == obj.messageOwner.date) {
+                                     MessageObject.GroupedMessages lastGroupedMessages;
+                                     if (lastMessage.getGroupId() != 0) {
+                                         lastGroupedMessages = groupedMessagesMap.get(lastMessage.getGroupId());
