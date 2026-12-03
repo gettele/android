@@ -51,7 +51,7 @@ tele_android/
   Telegram/              DrKLO/Telegram checkout, branch `tele` — the code tree
 ```
 
-`UPSTREAM` holds the exact base commit (for 13.4.0 (7371): `378037ad3c81fe838d8e16fbf3af0b4b58e9f0df`). every patch is a commit on top of it; `git log <UPSTREAM>..tele` in the checkout is the applied queue.
+`UPSTREAM` holds the exact base commit (for 13.4.1 (7382): `f816ca5b092c3c0a6dd91532685c43e1c621f4be`). every patch is a commit on top of it; `git log <UPSTREAM>..tele` in the checkout is the applied queue.
 
 never bump `UPSTREAM` in a feature change: syncing to a new release is its own change, after which every patch is rebased and re-exported.
 
