@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Fri, 4 Dec 2026 16:51:41 +0300
+Subject: [PATCH] fix: use stable row IDs for smooth expand/collapse animation
+ in tele settings
+
+---
+ .../tele/ui/settings/TeleSettingsActivity.kt  | 56 ++++++++++++++-----
+ 1 file changed, 42 insertions(+), 14 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 4537622fa5..7f053e7eb8 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -84,6 +84,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+     private var searchQuery: String? = null
+     private var searchActive = false
+     private var rows: List<Row> = emptyList()
++    private val rowIdTable = HashMap<String, Int>()
++    private var nextRowId = 1
++    private val rowsById = HashMap<Int, Row>()
+     private data class SearchHit(val mode: String, val title: String, val row: Row, val identity: String, val text: String)
+     private var searchHits: List<SearchHit> = emptyList()
+ 
+@@ -747,21 +750,39 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         }
+         searchHits = emptyList()
+         rows = pageRows()
++        rowsById.clear()
++        val seenKeys = HashSet<String>()
++        var sectionKey = "top"
++        var shadowIndex = 0
+         rows.forEachIndexed { position, row ->
+             val nextRow = rows.getOrNull(position + 1)
+             val divider = nextRow != null && nextRow.type != TYPE_SHADOW
+             val title = row.title.orEmpty()
+             val shown = lc(displayTitle(title))
+             val subtitle = row.subtitle?.let { lc(it) }
++            if (row.type == TYPE_HEADER) {
++                sectionKey = title
++                shadowIndex = 0
++            }
++            val rawKey = when {
++                row.item != null -> "item:${row.item.key}"
++                row.id != null -> "id:${row.id}"
++                row.type == TYPE_SHADOW -> "shadow:$sectionKey:${shadowIndex++}:${title}"
++                row.type == TYPE_HEADER -> "header:$title"
++                row.type == TYPE_CUSTOM -> "custom:${row.mode.orEmpty()}:${row.parent?.key.orEmpty()}:$title"
++                else -> "row:${row.type}:${row.mode.orEmpty()}:$title"
++            }
++            val rowId = stableRowId(rawKey, seenKeys)
++            rowsById[rowId] = row
+             val isNew = row.item?.key?.let { tele.helpers.TeleNewSettings.fresh().contains(it) } == true && !tele.helpers.TeleNewSettings.isSeen()
+             val shownWithBadge = if (isNew) tele.helpers.TeleNewSettings.withBadge(shown) else shown
+             if (row.type == TYPE_HEADER) {
+-                items.add(UItem.asHeader(position, shown))
++                items.add(UItem.asHeader(rowId, shown))
+             } else {
+                 items.add(when (row.type) {
+                     TYPE_TOGGLE -> {
+                         if (row.expandable) {
+-                            UItem.asExpandableSwitch(position, shownWithBadge, lc("%d on").format(row.childCount)).apply {
++                            UItem.asExpandableSwitch(rowId, shownWithBadge, lc("%d on").format(row.childCount)).apply {
+                                  checked = row.item!!.value as Boolean
+                                  collapsed = !expandedGroups.contains(row.item.key)
+                                 clickCallback = View.OnClickListener { toggleExpanded(row) }
+@@ -778,7 +799,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                              }
+                         } else {
+                             val parentEnabled = row.parent?.value as? Boolean ?: true
+-                            UItem.asSwitchNoIcon(position, shownWithBadge).apply {
++                            UItem.asSwitchNoIcon(rowId, shownWithBadge).apply {
+                                 checked = row.item!!.value as Boolean
+                                 enabled = parentEnabled
+                                 bind = Utilities.Callback { view: View ->
+@@ -793,21 +814,18 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                             }
+                         }
+                     }
+-                    TYPE_VALUE -> UItem.asButton(position, shown, shownValue(row)).apply {
+-                        // TextCell dims its own text; alpha on the view would fade the section background too
++                    TYPE_VALUE -> UItem.asButton(rowId, shown, shownValue(row)).apply {
+                         enabled = row.parent?.value as? Boolean ?: true
+                     }
+-                    TYPE_LINK_ICON -> UItem.asButton(position, row.icon, if (row.badge) tele.helpers.TeleNewSettings.withBadge(shown) else if (row.count > 0) tele.ui.TeleCountBadge.withCount(shown, row.count) else if (row.mode == MODE_MENU || row.mode == MODE_RULES) lc(title) else shown)
+-                    TYPE_LINK -> UItem.asButton(position, if (row.mode == MODE_MENU || row.mode == MODE_RULES) lc(title) else shown, shownValue(row))
+-                    TYPE_SHADOW -> UItem.asShadow(row.title?.let { lc(it) })
++                    TYPE_LINK_ICON -> UItem.asButton(rowId, row.icon, if (row.badge) tele.helpers.TeleNewSettings.withBadge(shown) else if (row.count > 0) tele.ui.TeleCountBadge.withCount(shown, row.count) else if (row.mode == MODE_MENU || row.mode == MODE_RULES) lc(title) else shown)
++                    TYPE_LINK -> UItem.asButton(rowId, if (row.mode == MODE_MENU || row.mode == MODE_RULES) lc(title) else shown, shownValue(row))
++                    TYPE_SHADOW -> UItem.asShadow(row.title?.let { lc(it) }).apply { id = rowId }
+                     TYPE_CUSTOM -> {
+                         val view = customView(row)
+-                        if (view == null) UItem.asButton(position, lc(title)) else UItem.asCustom(position, view)
++                        if (view == null) UItem.asButton(rowId, lc(title)) else UItem.asCustom(rowId, view)
+                     }
+-                    else -> UItem.asButton(position, lc(title))
++                    else -> UItem.asButton(rowId, lc(title))
+                 }.also { item ->
+-                    item.hideDivider = !divider
+-                    // a recycled TextCell keeps the shift of a group child, so every text row sets it
+                     if (item.bind == null && row.type != TYPE_SHADOW && row.type != TYPE_CUSTOM) {
+                         val shift = if (row.indent > 0) AndroidUtilities.dp(16f).toFloat() else 0f
+                         item.bind = Utilities.Callback { view: View -> (view as? org.telegram.ui.Cells.TextCell)?.textView?.translationX = shift }
+@@ -817,6 +835,16 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         }
+     }
+ 
++    private fun stableRowId(key: String, seenInPass: HashSet<String>): Int {
++        var uniqueKey = key
++        var suffix = 1
++        while (!seenInPass.add(uniqueKey)) {
++            uniqueKey = "$key#$suffix"
++            suffix++
++        }
++        return rowIdTable.getOrPut(uniqueKey) { nextRowId++ }
++    }
++
+     private fun allSearchHits(): List<SearchHit> {
+         val hits = ArrayList<SearchHit>()
+         val seen = HashSet<String>()
+@@ -885,7 +913,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             presentFragment(TeleSettingsActivity(hit.mode, hit.row.title, idOf(hit.row)))
+             return
+         }
+-        val row = rows.getOrNull(item.id) ?: return
++        val row = rowsById[item.id] ?: return
+         when {
+             row.type == TYPE_TOGGLE && row.item != null -> {
+                 if (row.expandable) {
+@@ -1026,7 +1054,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             showClearSearchHistoryDialog()
+             return true
+         }
+-        val row = rows.getOrNull(item.id) ?: return false
++        val row = rowsById[item.id] ?: return false
+         if (row.type == TYPE_HEADER || row.type == TYPE_SHADOW || row.type == TYPE_CUSTOM) return false
+         val url = linkOf(row) ?: return false
+         val options = ItemOptions.makeOptions(this, view)
