@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 21 Nov 2026 23:04:01 +0300
+Subject: [PATCH] feat: strip invisible links on copy
+
+A custom-url link whose whole text is invisible code points is dropped when copying a message (plain, rich, gift caption, admin log, Markdown/HTML), behind the off-by-default Remove invisible links when copying switch in tele links settings. Port of desktop 0343.
+---
+ .../telegram/ui/ChannelAdminLogActivity.java  |  2 +-
+ .../java/org/telegram/ui/ChatActivity.java    |  9 +--
+ .../java/org/telegram/ui/iv/RichHtml.java     | 27 +++++++-
+ .../src/main/java/tele/TeleConfig.kt          |  2 +
+ .../src/main/java/tele/helpers/CopyLinks.kt   | 66 +++++++++++++++++++
+ .../src/main/java/tele/helpers/CopyMarkup.kt  |  4 +-
+ .../main/java/tele/helpers/InvisibleNames.kt  |  3 +-
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  1 +
+ 8 files changed, 103 insertions(+), 11 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/CopyLinks.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChannelAdminLogActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChannelAdminLogActivity.java
+index 985c955053..347cf826da 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChannelAdminLogActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChannelAdminLogActivity.java
+@@ -2090,7 +2090,7 @@ public class ChannelAdminLogActivity extends BaseFragment implements Notificatio
+         }
+         switch (option) {
+             case OPTION_COPY: {
+-                AndroidUtilities.addToClipboard(getMessageContent(selectedObject, 0, true));
++                AndroidUtilities.addToClipboard(tele.helpers.CopyLinks.clean(getMessageContent(selectedObject, 0, true)));
+                 BulletinFactory.of(ChannelAdminLogActivity.this).createCopyBulletin(getString(R.string.MessageCopied)).show();
+                 break;
+             }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index d81ab958a9..f4836e9e45 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -36392,24 +36392,25 @@ public class ChatActivity extends BaseFragment implements
+                     CharSequence plain = selectedObject.richLayout != null && !TextUtils.isEmpty(selectedObject.richLayout.joinedText)
+                         ? selectedObject.richLayout.joinedText
+                         : getMessageContent(selectedObject, 0, false);
++                    plain = tele.helpers.CopyLinks.clean(plain);
+                     if (!TextUtils.isEmpty(html)) {
+                         AndroidUtilities.addToClipboard(plain, html);
+                     } else {
+                         AndroidUtilities.addToClipboard(plain);
+                     }
+                 } else if (selectedObject.richLayout != null && !TextUtils.isEmpty(selectedObject.richLayout.joinedText)) {
+-                    AndroidUtilities.addToClipboard(selectedObject.richLayout.joinedText);
++                    AndroidUtilities.addToClipboard(tele.helpers.CopyLinks.clean(selectedObject.richLayout.joinedText));
+                 } else if (selectedObject.messageOwner.action instanceof TLRPC.TL_messageActionStarGiftUnique && ((TLRPC.TL_messageActionStarGiftUnique) (selectedObject.messageOwner.action)).message != null) {
+                     TLRPC.TL_textWithEntities textWithEntities = ((TLRPC.TL_messageActionStarGiftUnique) (selectedObject.messageOwner.action)).message;
+                     CharSequence caption = Emoji.replaceEmoji(textWithEntities.text, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
+                     caption = MessageObject.replaceAnimatedEmoji(caption, textWithEntities.entities, Theme.chat_msgTextPaint.getFontMetricsInt(), false);
+-                    AndroidUtilities.addToClipboard(caption);
++                    AndroidUtilities.addToClipboard(tele.helpers.CopyLinks.clean(caption));
+                 } else {
+                     CharSequence caption = getMessageCaption(selectedObject, selectedObjectGroup);
+                     if (caption != null) {
+-                        AndroidUtilities.addToClipboard(caption);
++                        AndroidUtilities.addToClipboard(tele.helpers.CopyLinks.clean(caption));
+                     } else {
+-                        AndroidUtilities.addToClipboard(getMessageContent(selectedObject, 0, false));
++                        AndroidUtilities.addToClipboard(tele.helpers.CopyLinks.clean(getMessageContent(selectedObject, 0, false)));
+                     }
+                 }
+                 createUndoView();
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/iv/RichHtml.java b/TMessagesProj/src/main/java/org/telegram/ui/iv/RichHtml.java
+index bb6e9797cc..3f132fdc74 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/iv/RichHtml.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/iv/RichHtml.java
+@@ -452,13 +452,21 @@ public class RichHtml {
+             String url = null;
+             URLSpanReplacement[] urls = sp.getSpans(pos, next, URLSpanReplacement.class);
+             if (urls.length > 0) url = urls[0].getURL();
++            // a link over invisible text (spaces included) carries nothing visible: drop the link,
++            // keep the whitespace as plain text
++            boolean hiddenLink = url != null && tele.helpers.CopyLinks.enabled()
++                && tele.helpers.InvisibleNames.isInvisibleText(cs.subSequence(pos, next));
+             long emojiId = 0;
+             AnimatedEmojiSpan[] emoji = sp.getSpans(pos, next, AnimatedEmojiSpan.class);
+             if (emoji.length > 0 && !emoji[0].standard) emojiId = emoji[0].getDocumentId();
+ 
+-            openInline(out, flags, url, emojiId);
+-            escape(out, cs, pos, next);
+-            closeInline(out, flags, url, emojiId);
++            if (hiddenLink) {
++                escapeSpaces(out, cs, pos, next);
++            } else {
++                openInline(out, flags, url, emojiId);
++                escape(out, cs, pos, next);
++                closeInline(out, flags, url, emojiId);
++            }
+             pos = next;
+         }
+     }
+@@ -548,6 +556,19 @@ public class RichHtml {
+         }
+     }
+ 
++    // the whitespace of a stripped invisible link stays; zero-width characters go
++    private static void escapeSpaces(StringBuilder out, CharSequence text, int start, int end) {
++        int i = start;
++        while (i < end) {
++            int ch = Character.codePointAt(text, i);
++            int size = Character.charCount(ch);
++            if (tele.helpers.InvisibleNames.isSpace(ch)) {
++                escape(out, text, i, i + size);
++            }
++            i += size;
++        }
++    }
++
+     private static String escapeAttr(String s) {
+         if (s == null) return "";
+         return s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;");
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index e67c433ea1..e4b913c748 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -280,6 +280,8 @@ object TeleConfig {
+     @JvmField
+     val CLEAN_SENT_LINKS = BoolItem("clean_sent_links", false)
+     @JvmField
++    val REMOVE_INVISIBLE_COPY_LINKS = BoolItem("remove_invisible_copy_links", false)
++    @JvmField
+     val REWRITE_PASTED_LINKS = BoolItem("rewrite_pasted_links", false)
+     @JvmField
+     val REWRITE_PREVIEW_ONLY = BoolItem("rewrite_preview_only", false)
+diff --git a/TMessagesProj/src/main/java/tele/helpers/CopyLinks.kt b/TMessagesProj/src/main/java/tele/helpers/CopyLinks.kt
+new file mode 100644
+index 0000000000..4cdc5bc334
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/CopyLinks.kt
+@@ -0,0 +1,66 @@
++package tele.helpers
++
++import android.text.SpannableStringBuilder
++import android.text.Spanned
++import android.text.style.URLSpan
++import org.telegram.tgnet.TLRPC
++import tele.TeleConfig
++
++/**
++ * Strips links hidden in invisible text when copying (desktop 0343). A custom-url entity whose
++ * whole range is invisible code points — spaces and tabs included, like the desktop table —
++ * carries no visible text, so the link goes; whitespace stays as plain text, only the zero-width
++ * characters go with it. A link over visible text stays.
++ */
++object CopyLinks {
++
++    @JvmStatic
++    fun enabled(): Boolean = TeleConfig.REMOVE_INVISIBLE_COPY_LINKS.value
++
++    /** The plain copy of a message: invisible custom links lose the link, whitespace stays. */
++    @JvmStatic
++    fun clean(text: CharSequence?): CharSequence? {
++        if (!enabled() || text !is Spanned) return text
++        val spans = text.getSpans(0, text.length, URLSpan::class.java)
++        var result: SpannableStringBuilder? = null
++        // right to left, so earlier offsets stay valid while ranges are removed
++        for (span in spans.sortedByDescending { text.getSpanStart(it) }) {
++            val start = text.getSpanStart(span)
++            val end = text.getSpanEnd(span)
++            if (start < 0 || end <= start) continue
++            if (!InvisibleNames.isInvisibleText(text.subSequence(start, end))) continue
++            val builder = result ?: SpannableStringBuilder(text).also { result = it }
++            builder.removeSpan(span)
++            // whitespace is visible spacing: keep it, drop only the zero-width characters
++            var i = end
++            while (i > start) {
++                val ch = Character.codePointBefore(builder, i)
++                val size = Character.charCount(ch)
++                if (InvisibleNames.isSpace(ch)) {
++                    i -= size
++                } else {
++                    builder.delete(i - size, i)
++                    i -= size
++                }
++            }
++        }
++        return result ?: text
++    }
++
++    /** The Markdown/HTML copy: invisible text-url entities lose the link, the text stays. */
++    @JvmStatic
++    fun cleanEntities(text: String, entities: List<TLRPC.MessageEntity>?): List<TLRPC.MessageEntity>? {
++        if (!enabled() || entities.isNullOrEmpty()) return entities
++        val result = ArrayList<TLRPC.MessageEntity>(entities.size)
++        for (entity in entities) {
++            if (entity is TLRPC.TL_messageEntityTextUrl && hidden(text, entity.offset, entity.length)) continue
++            result.add(entity)
++        }
++        return result
++    }
++
++    private fun hidden(text: String, offset: Int, length: Int): Boolean {
++        if (offset < 0 || length <= 0 || offset > text.length || length > text.length - offset) return false
++        return InvisibleNames.isInvisibleText(text.substring(offset, offset + length))
++    }
++}
+\ No newline at end of file
+diff --git a/TMessagesProj/src/main/java/tele/helpers/CopyMarkup.kt b/TMessagesProj/src/main/java/tele/helpers/CopyMarkup.kt
+index 7ed295277c..6d086c7fe2 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/CopyMarkup.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/CopyMarkup.kt
+@@ -343,10 +343,10 @@ object CopyMarkup {
+     }
+ 
+     @JvmStatic
+-    fun toMarkdown(text: String, entities: List<TLRPC.MessageEntity>?): String = convert(text, entities, false)
++    fun toMarkdown(text: String, entities: List<TLRPC.MessageEntity>?): String = convert(text, CopyLinks.cleanEntities(text, entities), false)
+ 
+     @JvmStatic
+-    fun toHtml(text: String, entities: List<TLRPC.MessageEntity>?): String = convert(text, entities, true)
++    fun toHtml(text: String, entities: List<TLRPC.MessageEntity>?): String = convert(text, CopyLinks.cleanEntities(text, entities), true)
+ 
+     // the message, or the one message of an album that has the text
+     private fun source(message: MessageObject?, group: MessageObject.GroupedMessages?): MessageObject? {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/InvisibleNames.kt b/TMessagesProj/src/main/java/tele/helpers/InvisibleNames.kt
+index 9c26130233..3d36223490 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/InvisibleNames.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/InvisibleNames.kt
+@@ -64,7 +64,8 @@ object InvisibleNames {
+     }
+ 
+     // QChar::isSpace: the Latin-1 whitespace plus the space, line and paragraph separators
+-    private fun isSpace(ch: Int): Boolean {
++    @JvmStatic
++    fun isSpace(ch: Int): Boolean {
+         if (ch in 0x09..0x0D || ch == 0x85) return true
+         val type = Character.getType(ch)
+         return type == Character.SPACE_SEPARATOR.toInt() ||
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 59459de631..3cda1b9a34 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -2087,6 +2087,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 rows.add(Row(TYPE_HEADER, "Links"))
+                 rows.add(toggle("Clean tracking parameters from opened links", TeleConfig.CLEAN_OPENED_LINKS))
+                 rows.add(toggle("Clean tracking parameters from sent links", TeleConfig.CLEAN_SENT_LINKS))
++                rows.add(toggle("Remove invisible links when copying", TeleConfig.REMOVE_INVISIBLE_COPY_LINKS))
+                 rows.add(toggle("Rewrite pasted links by rules", TeleConfig.REWRITE_PASTED_LINKS))
+                 if (all || TeleConfig.REWRITE_PASTED_LINKS.value) {
+                     rows.add(toggle("Rewrite only the link preview", TeleConfig.REWRITE_PREVIEW_ONLY))

@@ -99,11 +99,11 @@ Renames the app and fork packages, disables stock Google services, overrides use
 | [`0004-misc-call-the-app-tele.patch`](../patches/android/0004-misc-call-the-app-tele.patch) |
 | [`0006-misc-use-fork-package-names.patch`](../patches/android/0006-misc-use-fork-package-names.patch) |
 | [`0007-misc-disable-google-services-integration.patch`](../patches/android/0007-misc-disable-google-services-integration.patch) |
-| [`0034-feat-call-the-app-tele-in-its-own-texts.patch`](../patches/android/0034-feat-call-the-app-tele-in-its-own-texts.patch) |
-| [`0035-feat-tele-launcher-and-settings-icons.patch`](../patches/android/0035-feat-tele-launcher-and-settings-icons.patch) |
-| [`0041-feat-apply-the-generated-icon-set.patch`](../patches/android/0041-feat-apply-the-generated-icon-set.patch) |
-| [`0087-fix-finish-tele-branding-and-settings.patch`](../patches/android/0087-fix-finish-tele-branding-and-settings.patch) |
-| [`0277-fix-call-the-app-tele-in-unsupported-messages.patch`](../patches/android/0277-fix-call-the-app-tele-in-unsupported-messages.patch) |
+| [`0033-feat-call-the-app-tele-in-its-own-texts.patch`](../patches/android/0033-feat-call-the-app-tele-in-its-own-texts.patch) |
+| [`0034-feat-tele-launcher-and-settings-icons.patch`](../patches/android/0034-feat-tele-launcher-and-settings-icons.patch) |
+| [`0040-feat-apply-the-generated-icon-set.patch`](../patches/android/0040-feat-apply-the-generated-icon-set.patch) |
+| [`0085-fix-finish-tele-branding-and-settings.patch`](../patches/android/0085-fix-finish-tele-branding-and-settings.patch) |
+| [`0267-fix-call-the-app-tele-in-unsupported-messages.patch`](../patches/android/0267-fix-call-the-app-tele-in-unsupported-messages.patch) |
 
 <a id="a003"></a>
 
@@ -119,23 +119,23 @@ Builds the Android tele settings tree: section pages, grouped rows, collapsible 
 |---|
 | [`0003-feat-add-the-tele-settings-section.patch`](../patches/android/0003-feat-add-the-tele-settings-section.patch) |
 | [`0019-fix-apply-interface-toggles-without-restart.patch`](../patches/android/0019-fix-apply-interface-toggles-without-restart.patch) |
-| [`0036-feat-split-tele-settings-into-sections-and-add-them-.patch`](../patches/android/0036-feat-split-tele-settings-into-sections-and-add-them-.patch) |
-| [`0039-feat-icon-rows-for-tele-settings-sections.patch`](../patches/android/0039-feat-icon-rows-for-tele-settings-sections.patch) |
-| [`0088-fix-polish-the-tele-settings-labels.patch`](../patches/android/0088-fix-polish-the-tele-settings-labels.patch) |
-| [`0101-feat-search-jumps-to-the-setting.patch`](../patches/android/0101-feat-search-jumps-to-the-setting.patch) |
-| [`0108-feat-use-the-chat-list-search.patch`](../patches/android/0108-feat-use-the-chat-list-search.patch) |
-| [`0119-feat-regroup-tele-settings.patch`](../patches/android/0119-feat-regroup-tele-settings.patch) |
-| [`0120-feat-collapse-tele-setting-suboptions.patch`](../patches/android/0120-feat-collapse-tele-setting-suboptions.patch) |
-| [`0144-fix-shorten-setting-descriptions.patch`](../patches/android/0144-fix-shorten-setting-descriptions.patch) |
-| [`0261-fix-restore-lost-settings-search-results.patch`](../patches/android/0261-fix-restore-lost-settings-search-results.patch) |
-| [`0262-fix-restore-three-missing-tele-settings-rows.patch`](../patches/android/0262-fix-restore-three-missing-tele-settings-rows.patch) |
-| [`0266-fix-make-settings-search-case-insensitive.patch`](../patches/android/0266-fix-make-settings-search-case-insensitive.patch) |
-| [`0303-fix-open-the-tele-submenus-at-their-item.patch`](../patches/android/0303-fix-open-the-tele-submenus-at-their-item.patch) |
-| [`0306-fix-point-the-settings-search-at-real-rows.patch`](../patches/android/0306-fix-point-the-settings-search-at-real-rows.patch) |
-| [`0330-fix-keep-other-changes-inside-their-settings-group.patch`](../patches/android/0330-fix-keep-other-changes-inside-their-settings-group.patch) |
-| [`0336-feat-refresh-tele-settings.patch`](../patches/android/0336-feat-refresh-tele-settings.patch) — tele-only search and stock glass headers |
-| [`0382-feat-add-search-history-to-tele-settings.patch`](../patches/android/0382-feat-add-search-history-to-tele-settings.patch) |
-| [`0383-feat-animate-tele-settings-search-bar-expansion.patch`](../patches/android/0383-feat-animate-tele-settings-search-bar-expansion.patch) |
+| [`0035-feat-split-tele-settings-into-sections-and-add-them-.patch`](../patches/android/0035-feat-split-tele-settings-into-sections-and-add-them-.patch) |
+| [`0038-feat-icon-rows-for-tele-settings-sections.patch`](../patches/android/0038-feat-icon-rows-for-tele-settings-sections.patch) |
+| [`0086-fix-polish-the-tele-settings-labels.patch`](../patches/android/0086-fix-polish-the-tele-settings-labels.patch) |
+| [`0099-feat-search-jumps-to-the-setting.patch`](../patches/android/0099-feat-search-jumps-to-the-setting.patch) |
+| [`0106-feat-use-the-chat-list-search.patch`](../patches/android/0106-feat-use-the-chat-list-search.patch) |
+| [`0117-feat-regroup-tele-settings.patch`](../patches/android/0117-feat-regroup-tele-settings.patch) |
+| [`0118-feat-collapse-tele-setting-suboptions.patch`](../patches/android/0118-feat-collapse-tele-setting-suboptions.patch) |
+| [`0141-fix-shorten-setting-descriptions.patch`](../patches/android/0141-fix-shorten-setting-descriptions.patch) |
+| [`0253-fix-restore-lost-settings-search-results.patch`](../patches/android/0253-fix-restore-lost-settings-search-results.patch) |
+| [`0254-fix-restore-three-missing-tele-settings-rows.patch`](../patches/android/0254-fix-restore-three-missing-tele-settings-rows.patch) |
+| [`0256-fix-make-settings-search-case-insensitive.patch`](../patches/android/0256-fix-make-settings-search-case-insensitive.patch) |
+| [`0280-feat-group-tele-menu-items-into-submenus.patch`](../patches/android/0280-feat-group-tele-menu-items-into-submenus.patch) |
+| [`0284-fix-point-the-settings-search-at-real-rows.patch`](../patches/android/0284-fix-point-the-settings-search-at-real-rows.patch) |
+| [`0305-fix-keep-other-changes-inside-their-settings-group.patch`](../patches/android/0305-fix-keep-other-changes-inside-their-settings-group.patch) |
+| [`0311-feat-refresh-tele-settings.patch`](../patches/android/0311-feat-refresh-tele-settings.patch) — tele-only search and stock glass headers |
+| [`0354-feat-add-search-history-to-tele-settings.patch`](../patches/android/0354-feat-add-search-history-to-tele-settings.patch) |
+| [`0355-feat-animate-tele-settings-search-bar-expansion.patch`](../patches/android/0355-feat-animate-tele-settings-search-bar-expansion.patch) |
 
 <a id="a004"></a>
 
@@ -149,9 +149,9 @@ Adds Android editors for per-account local names and usernames: themed inline fi
 
 | patch |
 |---|
-| [`0031-feat-dim-the-name-and-alias-fields-and-allow-deletin.patch`](../patches/android/0031-feat-dim-the-name-and-alias-fields-and-allow-deletin.patch) |
-| [`0032-feat-manage-local-names-and-aliases-from-tele-settin.patch`](../patches/android/0032-feat-manage-local-names-and-aliases-from-tele-settin.patch) |
-| [`0033-feat-one-shared-alias-dialog-with-a-title-that-names.patch`](../patches/android/0033-feat-one-shared-alias-dialog-with-a-title-that-names.patch) |
+| [`0030-feat-dim-the-name-and-alias-fields-and-allow-deletin.patch`](../patches/android/0030-feat-dim-the-name-and-alias-fields-and-allow-deletin.patch) |
+| [`0031-feat-manage-local-names-and-aliases-from-tele-settin.patch`](../patches/android/0031-feat-manage-local-names-and-aliases-from-tele-settin.patch) |
+| [`0032-feat-one-shared-alias-dialog-with-a-title-that-names.patch`](../patches/android/0032-feat-one-shared-alias-dialog-with-a-title-that-names.patch) |
 
 <a id="a005"></a>
 
@@ -165,14 +165,14 @@ Stores kept deleted messages, message edits and draft snapshots in tele.db and a
 
 | patch |
 |---|
-| [`0060-feat-keep-deleted-messages.patch`](../patches/android/0060-feat-keep-deleted-messages.patch) |
-| [`0061-feat-keep-the-edit-history-of-messages.patch`](../patches/android/0061-feat-keep-the-edit-history-of-messages.patch) |
-| [`0062-feat-save-drafts-for-later.patch`](../patches/android/0062-feat-save-drafts-for-later.patch) |
-| [`0064-fix-saved-drafts-and-deleted-replies.patch`](../patches/android/0064-fix-saved-drafts-and-deleted-replies.patch) |
-| [`0131-feat-redesign-saved-drafts.patch`](../patches/android/0131-feat-redesign-saved-drafts.patch) |
-| [`0132-feat-redesign-deleted-messages.patch`](../patches/android/0132-feat-redesign-deleted-messages.patch) |
-| [`0143-fix-protect-all-kept-media.patch`](../patches/android/0143-fix-protect-all-kept-media.patch) |
-| [`0364-fix-keep-deleted-messages-on-repeated-deletes.patch`](../patches/android/0364-fix-keep-deleted-messages-on-repeated-deletes.patch) — repeated server delete updates no longer wipe kept messages |
+| [`0059-feat-keep-deleted-messages.patch`](../patches/android/0059-feat-keep-deleted-messages.patch) |
+| [`0060-feat-keep-the-edit-history-of-messages.patch`](../patches/android/0060-feat-keep-the-edit-history-of-messages.patch) |
+| [`0061-feat-save-drafts-for-later.patch`](../patches/android/0061-feat-save-drafts-for-later.patch) |
+| [`0063-fix-saved-drafts-and-deleted-replies.patch`](../patches/android/0063-fix-saved-drafts-and-deleted-replies.patch) |
+| [`0129-feat-redesign-saved-drafts.patch`](../patches/android/0129-feat-redesign-saved-drafts.patch) |
+| [`0130-feat-redesign-deleted-messages.patch`](../patches/android/0130-feat-redesign-deleted-messages.patch) |
+| [`0140-feat-keep-deleted-chats-and-topics.patch`](../patches/android/0140-feat-keep-deleted-chats-and-topics.patch) |
+| [`0338-fix-keep-deleted-messages-on-repeated-deletes.patch`](../patches/android/0338-fix-keep-deleted-messages-on-repeated-deletes.patch) — repeated server delete updates no longer wipe kept messages |
 
 <a id="a006"></a>
 
@@ -186,18 +186,18 @@ Adds the Android client for the public tele server: hashed badge feed, Argon2 he
 
 | patch |
 |---|
-| [`0065-feat-add-a-tele-server-client-skeleton.patch`](../patches/android/0065-feat-add-a-tele-server-client-skeleton.patch) |
-| [`0066-feat-add-an-argon2-helper.patch`](../patches/android/0066-feat-add-an-argon2-helper.patch) |
-| [`0067-feat-add-a-tele-crash-reporter-skeleton.patch`](../patches/android/0067-feat-add-a-tele-crash-reporter-skeleton.patch) |
-| [`0068-feat-show-server-verification-badge-in-profiles.patch`](../patches/android/0068-feat-show-server-verification-badge-in-profiles.patch) |
-| [`0069-feat-show-tele-custom-badges-everywhere.patch`](../patches/android/0069-feat-show-tele-custom-badges-everywhere.patch) |
-| [`0070-feat-show-tele-server-usernames.patch`](../patches/android/0070-feat-show-tele-server-usernames.patch) |
-| [`0071-feat-keep-tele-server-data-fresh.patch`](../patches/android/0071-feat-keep-tele-server-data-fresh.patch) |
-| [`0072-feat-explain-tele-badges-in-profiles.patch`](../patches/android/0072-feat-explain-tele-badges-in-profiles.patch) |
-| [`0073-feat-show-tele-badges-in-bubbles-and-settings.patch`](../patches/android/0073-feat-show-tele-badges-in-bubbles-and-settings.patch) |
-| [`0074-feat-find-chats-by-server-aliases.patch`](../patches/android/0074-feat-find-chats-by-server-aliases.patch) |
-| [`0075-feat-offer-to-send-crash-reports-on-start.patch`](../patches/android/0075-feat-offer-to-send-crash-reports-on-start.patch) |
-| [`0336-feat-refresh-tele-settings.patch`](../patches/android/0336-feat-refresh-tele-settings.patch) — single verification checkmark in forwards |
+| [`0064-feat-add-a-tele-server-client-skeleton.patch`](../patches/android/0064-feat-add-a-tele-server-client-skeleton.patch) |
+| [`0065-feat-add-an-argon2-helper.patch`](../patches/android/0065-feat-add-an-argon2-helper.patch) |
+| [`0066-feat-add-a-tele-crash-reporter-skeleton.patch`](../patches/android/0066-feat-add-a-tele-crash-reporter-skeleton.patch) |
+| [`0067-feat-show-server-verification-badge-in-profiles.patch`](../patches/android/0067-feat-show-server-verification-badge-in-profiles.patch) |
+| [`0068-feat-show-tele-custom-badges-everywhere.patch`](../patches/android/0068-feat-show-tele-custom-badges-everywhere.patch) |
+| [`0069-feat-show-tele-server-usernames.patch`](../patches/android/0069-feat-show-tele-server-usernames.patch) |
+| [`0070-feat-keep-tele-server-data-fresh.patch`](../patches/android/0070-feat-keep-tele-server-data-fresh.patch) |
+| [`0071-feat-explain-tele-badges-in-profiles.patch`](../patches/android/0071-feat-explain-tele-badges-in-profiles.patch) |
+| [`0072-feat-show-tele-badges-in-bubbles-and-settings.patch`](../patches/android/0072-feat-show-tele-badges-in-bubbles-and-settings.patch) |
+| [`0073-feat-find-chats-by-server-aliases.patch`](../patches/android/0073-feat-find-chats-by-server-aliases.patch) |
+| [`0074-feat-offer-to-send-crash-reports-on-start.patch`](../patches/android/0074-feat-offer-to-send-crash-reports-on-start.patch) |
+| [`0311-feat-refresh-tele-settings.patch`](../patches/android/0311-feat-refresh-tele-settings.patch) — single verification checkmark in forwards |
 
 <a id="a007"></a>
 
@@ -211,14 +211,14 @@ Implements the Android in-app updater (APK feed, SHA-256, resume and retry), a l
 
 | patch |
 |---|
-| [`0076-feat-update-from-the-tele-github-releases.patch`](../patches/android/0076-feat-update-from-the-tele-github-releases.patch) |
-| [`0077-feat-show-what-s-new-in-a-local-tele-chat.patch`](../patches/android/0077-feat-show-what-s-new-in-a-local-tele-chat.patch) |
-| [`0078-feat-show-new-settings-after-an-update.patch`](../patches/android/0078-feat-show-new-settings-after-an-update.patch) |
-| [`0110-fix-resume-an-interrupted-update-download.patch`](../patches/android/0110-fix-resume-an-interrupted-update-download.patch) |
-| [`0201-feat-every-version-s-changes.patch`](../patches/android/0201-feat-every-version-s-changes.patch) |
-| [`0202-feat-what-s-new-with-live-toggles.patch`](../patches/android/0202-feat-what-s-new-with-live-toggles.patch) |
-| [`0203-fix-retry-dropped-update-downloads.patch`](../patches/android/0203-fix-retry-dropped-update-downloads.patch) |
-| [`0370-feat-mark-new-tele-toggles-with-NEW.patch`](../patches/android/0370-feat-mark-new-tele-toggles-with-NEW.patch) |
+| [`0075-feat-update-from-the-tele-github-releases.patch`](../patches/android/0075-feat-update-from-the-tele-github-releases.patch) |
+| [`0076-feat-show-what-s-new-in-a-local-tele-chat.patch`](../patches/android/0076-feat-show-what-s-new-in-a-local-tele-chat.patch) |
+| [`0077-feat-show-new-settings-after-an-update.patch`](../patches/android/0077-feat-show-new-settings-after-an-update.patch) |
+| [`0108-fix-resume-an-interrupted-update-download.patch`](../patches/android/0108-fix-resume-an-interrupted-update-download.patch) |
+| [`0197-feat-every-version-s-changes.patch`](../patches/android/0197-feat-every-version-s-changes.patch) |
+| [`0198-feat-what-s-new-with-live-toggles.patch`](../patches/android/0198-feat-what-s-new-with-live-toggles.patch) |
+| [`0199-fix-retry-dropped-update-downloads.patch`](../patches/android/0199-fix-retry-dropped-update-downloads.patch) |
+| [`0342-feat-mark-new-tele-toggles-with-NEW.patch`](../patches/android/0342-feat-mark-new-tele-toggles-with-NEW.patch) |
 
 <a id="a008"></a>
 
@@ -232,12 +232,12 @@ Renders selected messages into a bitmap on Android with 1x-4x scale, incoming-st
 
 | patch |
 |---|
-| [`0083-feat-save-messages-as-a-picture.patch`](../patches/android/0083-feat-save-messages-as-a-picture.patch) |
-| [`0259-feat-show-skipped-messages-in-shots.patch`](../patches/android/0259-feat-show-skipped-messages-in-shots.patch) |
-| [`0269-fix-keep-the-sender-of-my-messages-in-shots.patch`](../patches/android/0269-fix-keep-the-sender-of-my-messages-in-shots.patch) |
-| [`0270-fix-keep-badges-clear-of-names-and-restore-shot-tags.patch`](../patches/android/0270-fix-keep-badges-clear-of-names-and-restore-shot-tags.patch) |
-| [`0271-fix-send-docked-shots-like-normal-shots.patch`](../patches/android/0271-fix-send-docked-shots-like-normal-shots.patch) |
-| [`0336-feat-refresh-tele-settings.patch`](../patches/android/0336-feat-refresh-tele-settings.patch) — Russian and Ukrainian Shot options |
+| [`0082-feat-save-messages-as-a-picture.patch`](../patches/android/0082-feat-save-messages-as-a-picture.patch) |
+| [`0251-feat-show-skipped-messages-in-shots.patch`](../patches/android/0251-feat-show-skipped-messages-in-shots.patch) |
+| [`0259-fix-keep-the-sender-of-my-messages-in-shots.patch`](../patches/android/0259-fix-keep-the-sender-of-my-messages-in-shots.patch) |
+| [`0260-fix-keep-badges-clear-of-names-and-restore-shot-tags.patch`](../patches/android/0260-fix-keep-badges-clear-of-names-and-restore-shot-tags.patch) |
+| [`0261-fix-send-docked-shots-like-normal-shots.patch`](../patches/android/0261-fix-send-docked-shots-like-normal-shots.patch) |
+| [`0311-feat-refresh-tele-settings.patch`](../patches/android/0311-feat-refresh-tele-settings.patch) — Russian and Ukrainian Shot options |
 
 <a id="a009"></a>
 
@@ -251,16 +251,16 @@ Adds the on-device notification center and its Android integrations: tgnet flood
 
 | patch |
 |---|
-| [`0204-feat-notify-when-people-come-online.patch`](../patches/android/0204-feat-notify-when-people-come-online.patch) |
-| [`0210-feat-notifications-center.patch`](../patches/android/0210-feat-notifications-center.patch) |
-| [`0211-feat-rate-limit-notice-filters.patch`](../patches/android/0211-feat-rate-limit-notice-filters.patch) |
-| [`0212-feat-mentions-and-replies-in-center.patch`](../patches/android/0212-feat-mentions-and-replies-in-center.patch) |
-| [`0213-feat-reply-and-mention-badges.patch`](../patches/android/0213-feat-reply-and-mention-badges.patch) |
-| [`0214-feat-full-center-entries.patch`](../patches/android/0214-feat-full-center-entries.patch) |
-| [`0215-feat-copied-values-in-center.patch`](../patches/android/0215-feat-copied-values-in-center.patch) |
-| [`0216-feat-server-notices.patch`](../patches/android/0216-feat-server-notices.patch) |
-| [`0217-feat-log-tele-toasts.patch`](../patches/android/0217-feat-log-tele-toasts.patch) |
-| [`0342-fix-hide-login-notification-codes.patch`](../patches/android/0342-fix-hide-login-notification-codes.patch) — hide service login codes and copy actions in system notifications and popup previews |
+| [`0200-feat-notify-when-people-come-online.patch`](../patches/android/0200-feat-notify-when-people-come-online.patch) |
+| [`0206-feat-notifications-center.patch`](../patches/android/0206-feat-notifications-center.patch) |
+| [`0207-feat-rate-limit-notice-filters.patch`](../patches/android/0207-feat-rate-limit-notice-filters.patch) |
+| [`0208-feat-mentions-and-replies-in-center.patch`](../patches/android/0208-feat-mentions-and-replies-in-center.patch) |
+| [`0209-feat-reply-and-mention-badges.patch`](../patches/android/0209-feat-reply-and-mention-badges.patch) |
+| [`0210-feat-full-center-entries.patch`](../patches/android/0210-feat-full-center-entries.patch) |
+| [`0211-feat-copied-values-in-center.patch`](../patches/android/0211-feat-copied-values-in-center.patch) |
+| [`0212-feat-server-notices.patch`](../patches/android/0212-feat-server-notices.patch) |
+| [`0213-feat-log-tele-toasts.patch`](../patches/android/0213-feat-log-tele-toasts.patch) |
+| [`0317-fix-hide-login-notification-codes.patch`](../patches/android/0317-fix-hide-login-notification-codes.patch) — hide service login codes and copy actions in system notifications and popup previews |
 
 <a id="a010"></a>
 
@@ -274,12 +274,12 @@ Adds Android diagnostics: memory data in crash reports, OOM heap snapshots, Java
 
 | patch |
 |---|
-| [`0240-feat-memory-in-crash-reports.patch`](../patches/android/0240-feat-memory-in-crash-reports.patch) |
-| [`0241-feat-memory-snapshot-on-out-of-memory.patch`](../patches/android/0241-feat-memory-snapshot-on-out-of-memory.patch) |
-| [`0242-feat-capture-and-inspect-mtproto.patch`](../patches/android/0242-feat-capture-and-inspect-mtproto.patch) |
-| [`0243-feat-add-the-mtproto-console.patch`](../patches/android/0243-feat-add-the-mtproto-console.patch) |
-| [`0244-feat-add-diagnostic-reports.patch`](../patches/android/0244-feat-add-diagnostic-reports.patch) |
-| [`0331-fix-limit-freeze-reports-to-foreground-stalls.patch`](../patches/android/0331-fix-limit-freeze-reports-to-foreground-stalls.patch) |
+| [`0234-feat-memory-in-crash-reports.patch`](../patches/android/0234-feat-memory-in-crash-reports.patch) |
+| [`0235-feat-memory-snapshot-on-out-of-memory.patch`](../patches/android/0235-feat-memory-snapshot-on-out-of-memory.patch) |
+| [`0236-feat-capture-and-inspect-mtproto.patch`](../patches/android/0236-feat-capture-and-inspect-mtproto.patch) |
+| [`0237-feat-add-the-mtproto-console.patch`](../patches/android/0237-feat-add-the-mtproto-console.patch) |
+| [`0238-feat-add-diagnostic-reports.patch`](../patches/android/0238-feat-add-diagnostic-reports.patch) |
+| [`0306-fix-limit-freeze-reports-to-foreground-stalls.patch`](../patches/android/0306-fix-limit-freeze-reports-to-foreground-stalls.patch) |
 
 <a id="a011"></a>
 
@@ -293,12 +293,10 @@ Builds the Android wallet engine with private-key support, key rotation and back
 
 | patch |
 |---|
-| [`0245-build-wallet-engine-with-private-keys.patch`](../patches/android/0245-build-wallet-engine-with-private-keys.patch) |
-| [`0246-feat-wallet-keys.patch`](../patches/android/0246-feat-wallet-keys.patch) |
-| [`0247-fix-spread-pasted-wallet-words.patch`](../patches/android/0247-fix-spread-pasted-wallet-words.patch) |
-| [`0248-fix-scroll-the-wallet-phrase-sheet.patch`](../patches/android/0248-fix-scroll-the-wallet-phrase-sheet.patch) |
-| [`0278-feat-recover-wallets-from-an-address-and-12-words.patch`](../patches/android/0278-feat-recover-wallets-from-an-address-and-12-words.patch) |
-| [`0349-fix-bound-wallet-data-parsing.patch`](../patches/android/0349-fix-bound-wallet-data-parsing.patch) |
+| [`0239-build-wallet-engine-with-private-keys.patch`](../patches/android/0239-build-wallet-engine-with-private-keys.patch) |
+| [`0240-feat-wallet-keys.patch`](../patches/android/0240-feat-wallet-keys.patch) |
+| [`0268-feat-recover-wallets-from-an-address-and-12-words.patch`](../patches/android/0268-feat-recover-wallets-from-an-address-and-12-words.patch) |
+| [`0324-fix-bound-wallet-data-parsing.patch`](../patches/android/0324-fix-bound-wallet-data-parsing.patch) |
 
 <a id="a012"></a>
 
@@ -312,29 +310,26 @@ Adds the QuickJS-ng JNI host, per-account script runtimes, grants and sandboxing
 
 | patch |
 |---|
-| [`0254-feat-add-android-scripting-runtime.patch`](../patches/android/0254-feat-add-android-scripting-runtime.patch) |
-| [`0255-feat-give-script-menus-icons.patch`](../patches/android/0255-feat-give-script-menus-icons.patch) |
-| [`0298-fix-expose-message-actions-under-both-names.patch`](../patches/android/0298-fix-expose-message-actions-under-both-names.patch) |
-| [`0310-feat-add-schedules-the-theme-and-settings-pages-to-s.patch`](../patches/android/0310-feat-add-schedules-the-theme-and-settings-pages-to-s.patch) |
-| [`0311-feat-let-scripts-intercept-links.patch`](../patches/android/0311-feat-let-scripts-intercept-links.patch) |
-| [`0312-feat-let-scripts-hide-notifications.patch`](../patches/android/0312-feat-let-scripts-hide-notifications.patch) |
-| [`0313-feat-let-scripts-keep-shared-files-away.patch`](../patches/android/0313-feat-let-scripts-keep-shared-files-away.patch) |
-| [`0314-feat-let-scripts-rewrite-the-message-field.patch`](../patches/android/0314-feat-let-scripts-rewrite-the-message-field.patch) |
-| [`0315-feat-let-scripts-follow-the-player.patch`](../patches/android/0315-feat-let-scripts-follow-the-player.patch) |
-| [`0316-feat-let-scripts-follow-calls.patch`](../patches/android/0316-feat-let-scripts-follow-calls.patch) |
-| [`0317-feat-let-scripts-add-message-actions.patch`](../patches/android/0317-feat-let-scripts-add-message-actions.patch) |
-| [`0318-fix-keep-scripting-on-after-a-restart.patch`](../patches/android/0318-fix-keep-scripting-on-after-a-restart.patch) |
-| [`0319-fix-let-scripts-reach-the-player-and-the-message-men.patch`](../patches/android/0319-fix-let-scripts-reach-the-player-and-the-message-men.patch) |
-| [`0320-fix-follow-the-player-without-events-and-show-script.patch`](../patches/android/0320-fix-follow-the-player-without-events-and-show-script.patch) |
-| [`0321-feat-show-a-script-text-on-its-own-screen.patch`](../patches/android/0321-feat-show-a-script-text-on-its-own-screen.patch) |
-| [`0322-fix-refresh-the-profile-a-script-wrote.patch`](../patches/android/0322-fix-refresh-the-profile-a-script-wrote.patch) |
-| [`0323-fix-send-optional-script-request-fields.patch`](../patches/android/0323-fix-send-optional-script-request-fields.patch) |
-| [`0324-fix-refresh-script-translations-and-show-text-dialog.patch`](../patches/android/0324-fix-refresh-script-translations-and-show-text-dialog.patch) |
-| [`0325-fix-isolate-scripts-and-enforce-runtime-permissions.patch`](../patches/android/0325-fix-isolate-scripts-and-enforce-runtime-permissions.patch) |
-| [`0326-fix-keep-script-decorations-out-of-message-edits.patch`](../patches/android/0326-fix-keep-script-decorations-out-of-message-edits.patch) |
-| [`0327-fix-run-fetch-and-message-decorators-asynchronously.patch`](../patches/android/0327-fix-run-fetch-and-message-decorators-asynchronously.patch) |
-| [`0328-feat-group-installed-scripts-together.patch`](../patches/android/0328-feat-group-installed-scripts-together.patch) |
-| [`0329-fix-make-script-logs-selectable.patch`](../patches/android/0329-fix-make-script-logs-selectable.patch) |
+| [`0246-feat-add-android-scripting-runtime.patch`](../patches/android/0246-feat-add-android-scripting-runtime.patch) |
+| [`0247-feat-give-script-menus-icons.patch`](../patches/android/0247-feat-give-script-menus-icons.patch) |
+| [`0279-fix-expose-message-actions-under-both-names.patch`](../patches/android/0279-fix-expose-message-actions-under-both-names.patch) |
+| [`0288-feat-add-schedules-the-theme-and-settings-pages-to-s.patch`](../patches/android/0288-feat-add-schedules-the-theme-and-settings-pages-to-s.patch) |
+| [`0289-feat-let-scripts-intercept-links.patch`](../patches/android/0289-feat-let-scripts-intercept-links.patch) |
+| [`0290-feat-let-scripts-hide-notifications.patch`](../patches/android/0290-feat-let-scripts-hide-notifications.patch) |
+| [`0291-feat-let-scripts-keep-shared-files-away.patch`](../patches/android/0291-feat-let-scripts-keep-shared-files-away.patch) |
+| [`0292-feat-let-scripts-rewrite-the-message-field.patch`](../patches/android/0292-feat-let-scripts-rewrite-the-message-field.patch) |
+| [`0293-feat-let-scripts-follow-the-player.patch`](../patches/android/0293-feat-let-scripts-follow-the-player.patch) |
+| [`0294-feat-let-scripts-follow-calls.patch`](../patches/android/0294-feat-let-scripts-follow-calls.patch) |
+| [`0295-feat-let-scripts-add-message-actions.patch`](../patches/android/0295-feat-let-scripts-add-message-actions.patch) |
+| [`0296-feat-show-a-script-text-on-its-own-screen.patch`](../patches/android/0296-feat-show-a-script-text-on-its-own-screen.patch) |
+| [`0297-fix-refresh-the-profile-a-script-wrote.patch`](../patches/android/0297-fix-refresh-the-profile-a-script-wrote.patch) |
+| [`0298-fix-send-optional-script-request-fields.patch`](../patches/android/0298-fix-send-optional-script-request-fields.patch) |
+| [`0299-fix-refresh-script-translations-and-show-text-dialog.patch`](../patches/android/0299-fix-refresh-script-translations-and-show-text-dialog.patch) |
+| [`0300-fix-isolate-scripts-and-enforce-runtime-permissions.patch`](../patches/android/0300-fix-isolate-scripts-and-enforce-runtime-permissions.patch) |
+| [`0301-fix-keep-script-decorations-out-of-message-edits.patch`](../patches/android/0301-fix-keep-script-decorations-out-of-message-edits.patch) |
+| [`0302-fix-run-fetch-and-message-decorators-asynchronously.patch`](../patches/android/0302-fix-run-fetch-and-message-decorators-asynchronously.patch) |
+| [`0303-feat-group-installed-scripts-together.patch`](../patches/android/0303-feat-group-installed-scripts-together.patch) |
+| [`0304-fix-make-script-logs-selectable.patch`](../patches/android/0304-fix-make-script-logs-selectable.patch) |
 
 <a id="a013"></a>
 
@@ -350,9 +345,9 @@ Widgets that stop before producing their loaded frame retain their failure state
 
 | patch |
 |---|
-| [`0332-security-harden-fork-boundaries.patch`](../patches/android/0332-security-harden-fork-boundaries.patch) |
-| [`0341-fix-close-widget-engine-RCEs.patch`](../patches/android/0341-fix-close-widget-engine-RCEs.patch) — both vendored QuickJS engines, the widget-sandbox and twidget pins, and PNG bit-depth validation |
-| [`0349-fix-bound-wallet-data-parsing.patch`](../patches/android/0349-fix-bound-wallet-data-parsing.patch) — bounded dictionary parsing and the 16-library limit in the wallet engine |
+| [`0307-security-harden-fork-boundaries.patch`](../patches/android/0307-security-harden-fork-boundaries.patch) |
+| [`0316-fix-close-widget-engine-RCEs.patch`](../patches/android/0316-fix-close-widget-engine-RCEs.patch) — both vendored QuickJS engines, the widget-sandbox and twidget pins, and PNG bit-depth validation |
+| [`0324-fix-bound-wallet-data-parsing.patch`](../patches/android/0324-fix-bound-wallet-data-parsing.patch) — bounded dictionary parsing and the 16-library limit in the wallet engine |
 
 <a id="a014"></a>
 
@@ -366,28 +361,19 @@ Implements the Android media composer above the message field: docked photos, vi
 
 | patch |
 |---|
-| [`0086-feat-attach-media-above-the-field.patch`](../patches/android/0086-feat-attach-media-above-the-field.patch) |
-| [`0173-feat-dock-shots-above-the-field.patch`](../patches/android/0173-feat-dock-shots-above-the-field.patch) |
-| [`0258-feat-dock-captioned-stickers.patch`](../patches/android/0258-feat-dock-captioned-stickers.patch) |
-| [`0264-fix-keep-docked-drafts-in-their-topic.patch`](../patches/android/0264-fix-keep-docked-drafts-in-their-topic.patch) |
-| [`0279-feat-reorder-docked-media-dock-documents-and-keep-hq.patch`](../patches/android/0279-feat-reorder-docked-media-dock-documents-and-keep-hq.patch) |
-| [`0280-fix-polish-docked-media-tiles.patch`](../patches/android/0280-fix-polish-docked-media-tiles.patch) |
-| [`0281-fix-docked-media-previews-drag-and-spoiler-clipping.patch`](../patches/android/0281-fix-docked-media-previews-drag-and-spoiler-clipping.patch) |
-| [`0282-fix-dock-internal-storage-files-and-restore-document.patch`](../patches/android/0282-fix-dock-internal-storage-files-and-restore-document.patch) |
-| [`0283-fix-dock-internal-storage-files-and-keep-files-in-th.patch`](../patches/android/0283-fix-dock-internal-storage-files-and-keep-files-in-th.patch) |
-| [`0284-fix-open-docked-media-viewer-with-files-in-the-tray.patch`](../patches/android/0284-fix-open-docked-media-viewer-with-files-in-the-tray.patch) |
-| [`0285-fix-keep-spoiler-media-proportions-in-docked-preview.patch`](../patches/android/0285-fix-keep-spoiler-media-proportions-in-docked-preview.patch) |
-| [`0286-fix-cover-docked-spoiler-previews.patch`](../patches/android/0286-fix-cover-docked-spoiler-previews.patch) |
-| [`0287-fix-round-docked-media-corners-with-cover-crop.patch`](../patches/android/0287-fix-round-docked-media-corners-with-cover-crop.patch) |
-| [`0288-feat-delay-docked-media-menu-and-keep-drag-priority.patch`](../patches/android/0288-feat-delay-docked-media-menu-and-keep-drag-priority.patch) |
-| [`0289-feat-animate-docked-media-drag-and-removal.patch`](../patches/android/0289-feat-animate-docked-media-drag-and-removal.patch) |
-| [`0290-feat-start-docked-drag-after-150ms.patch`](../patches/android/0290-feat-start-docked-drag-after-150ms.patch) |
-| [`0291-feat-open-docked-media-menu-500ms-after-drag-readine.patch`](../patches/android/0291-feat-open-docked-media-menu-500ms-after-drag-readine.patch) |
-| [`0292-refactor-one-long-press-for-the-docked-media-menu-an.patch`](../patches/android/0292-refactor-one-long-press-for-the-docked-media-menu-an.patch) |
-| [`0293-fix-keep-docked-drag-working-while-the-long-press-me.patch`](../patches/android/0293-fix-keep-docked-drag-working-while-the-long-press-me.patch) |
-| [`0294-fix-show-docked-media-menu-on-release-so-drag-stays-.patch`](../patches/android/0294-fix-show-docked-media-menu-on-release-so-drag-stays-.patch) |
-| [`0295-fix-keep-docked-spoilers-after-leaving-the-media-edi.patch`](../patches/android/0295-fix-keep-docked-spoilers-after-leaving-the-media-edi.patch) |
-| [`0333-docked-complete-media-composer.patch`](../patches/android/0333-docked-complete-media-composer.patch) |
+| [`0084-feat-attach-media-above-the-field.patch`](../patches/android/0084-feat-attach-media-above-the-field.patch) |
+| [`0169-feat-dock-shots-above-the-field.patch`](../patches/android/0169-feat-dock-shots-above-the-field.patch) |
+| [`0250-feat-dock-captioned-stickers.patch`](../patches/android/0250-feat-dock-captioned-stickers.patch) |
+| [`0255-fix-keep-docked-drafts-in-their-topic.patch`](../patches/android/0255-fix-keep-docked-drafts-in-their-topic.patch) |
+| [`0269-feat-reorder-docked-media-dock-documents-and-keep-hq.patch`](../patches/android/0269-feat-reorder-docked-media-dock-documents-and-keep-hq.patch) |
+| [`0270-feat-delay-docked-media-menu-and-keep-drag-priority.patch`](../patches/android/0270-feat-delay-docked-media-menu-and-keep-drag-priority.patch) |
+| [`0271-feat-animate-docked-media-drag-and-removal.patch`](../patches/android/0271-feat-animate-docked-media-drag-and-removal.patch) |
+| [`0272-feat-start-docked-drag-after-150ms.patch`](../patches/android/0272-feat-start-docked-drag-after-150ms.patch) |
+| [`0273-feat-open-docked-media-menu-500ms-after-drag-readine.patch`](../patches/android/0273-feat-open-docked-media-menu-500ms-after-drag-readine.patch) |
+| [`0274-refactor-one-long-press-for-the-docked-media-menu-an.patch`](../patches/android/0274-refactor-one-long-press-for-the-docked-media-menu-an.patch) |
+| [`0275-fix-keep-docked-drag-working-while-the-long-press-me.patch`](../patches/android/0275-fix-keep-docked-drag-working-while-the-long-press-me.patch) |
+| [`0276-fix-show-docked-media-menu-on-release-so-drag-stays-.patch`](../patches/android/0276-fix-show-docked-media-menu-on-release-so-drag-stays-.patch) |
+| [`0308-docked-complete-media-composer.patch`](../patches/android/0308-docked-complete-media-composer.patch) |
 
 <a id="a015"></a>
 
@@ -407,9 +393,8 @@ The ruler maps its full range to 60% of the rail width. An independent, default-
 
 | patch |
 |---|
-| [`0334-feat-improve-round-video-controls.patch`](../patches/android/0334-feat-improve-round-video-controls.patch) |
-| [`0337-feat-retain-round-pinch-zoom.patch`](../patches/android/0337-feat-retain-round-pinch-zoom.patch) — compact ruler and optional retained pinch zoom |
-| [`0363-fix-reuse-capture-request-builder-for-zoom.patch`](../patches/android/0363-fix-reuse-capture-request-builder-for-zoom.patch) — zoom reuses the capture request builder, fixing preview lag and frame freezes on some devices |
+| [`0309-feat-improve-round-video-controls.patch`](../patches/android/0309-feat-improve-round-video-controls.patch) |
+| [`0312-feat-retain-round-pinch-zoom.patch`](../patches/android/0312-feat-retain-round-pinch-zoom.patch) — compact ruler and optional retained pinch zoom |
 
 <a id="a016"></a>
 ## A016 — Wide-screen folder sidebar
@@ -422,7 +407,7 @@ Adds an optional vertical folder bar for tablets and unfolded phones. The native
 
 | patch |
 |---|
-| [`0343-feat-add-wide-folder-sidebar.patch`](../patches/android/0343-feat-add-wide-folder-sidebar.patch) |
+| [`0318-feat-add-wide-folder-sidebar.patch`](../patches/android/0318-feat-add-wide-folder-sidebar.patch) |
 
 <a id="a017"></a>
 
@@ -436,7 +421,7 @@ Stock Android turns a photo whose aspect ratio is wider than 10:1 into a file. T
 
 | patch |
 |---|
-| [`0346-feat-pad-extreme-image-shapes-for-sending.patch`](../patches/android/0346-feat-pad-extreme-image-shapes-for-sending.patch) |
+| [`0321-feat-pad-extreme-image-shapes-for-sending.patch`](../patches/android/0321-feat-pad-extreme-image-shapes-for-sending.patch) |
 
 <a id="a018"></a>
 
@@ -450,7 +435,7 @@ Android has a single system volume stream, so the desktop's four saved volumes b
 
 | patch |
 |---|
-| [`0347-feat-set-separate-volumes-for-each-media-type.patch`](../patches/android/0347-feat-set-separate-volumes-for-each-media-type.patch) |
+| [`0322-feat-set-separate-volumes-for-each-media-type.patch`](../patches/android/0322-feat-set-separate-volumes-for-each-media-type.patch) |
 
 <a id="a019"></a>
 
@@ -464,8 +449,7 @@ Three independent field helpers behind off-by-default switches: wrapping a selec
 
 | patch |
 |---|
-| [`0348-feat-add-optional-composer-editing-helpers.patch`](../patches/android/0348-feat-add-optional-composer-editing-helpers.patch) |
-| [`0366-fix-keep-typed-emoticons-literal.patch`](../patches/android/0366-fix-keep-typed-emoticons-literal.patch) — a paren continuing an emoticon stays literal |
+| [`0323-feat-add-optional-composer-editing-helpers.patch`](../patches/android/0323-feat-add-optional-composer-editing-helpers.patch) |
 
 <a id="a020"></a>
 
@@ -479,7 +463,7 @@ One sheet turns chat messages into pictures. It opens from a system screenshot o
 
 | patch |
 |---|
-| [`0350-feat-customize-chat-screenshots-before-sharing.patch`](../patches/android/0350-feat-customize-chat-screenshots-before-sharing.patch) |
+| [`0325-feat-customize-chat-screenshots-before-sharing.patch`](../patches/android/0325-feat-customize-chat-screenshots-before-sharing.patch) |
 
 <a id="a021"></a>
 
@@ -493,7 +477,7 @@ Always on: Saved Messages can be pinned in the main chat list even when the pinn
 
 | patch |
 |---|
-| [`0351-feat-pin-saved-messages-past-the-limit.patch`](../patches/android/0351-feat-pin-saved-messages-past-the-limit.patch) |
+| [`0326-feat-pin-saved-messages-past-the-limit.patch`](../patches/android/0326-feat-pin-saved-messages-past-the-limit.patch) |
 
 <a id="a022"></a>
 
@@ -509,7 +493,7 @@ The switch saves the previous day and night themes, the auto-night rule and the 
 
 | patch |
 |---|
-| [`0358-feat-add-material-you-themes.patch`](../patches/android/0358-feat-add-material-you-themes.patch) |
+| [`0333-feat-add-material-you-themes.patch`](../patches/android/0333-feat-add-material-you-themes.patch) |
 
 <a id="a023"></a>
 
@@ -525,7 +509,7 @@ The Edit tabs screen opens from a row under the settings toggle and from the lon
 
 | patch |
 |---|
-| [`0362-feat-add-customizable-bottom-tabs.patch`](../patches/android/0362-feat-add-customizable-bottom-tabs.patch) |
+| [`0337-feat-add-customizable-bottom-tabs.patch`](../patches/android/0337-feat-add-customizable-bottom-tabs.patch) |
 
 <a id="a024"></a>
 
@@ -539,7 +523,7 @@ Chats from an older period could vanish from All chats and every folder. Dialog 
 
 | patch |
 |---|
-| [`0365-fix-stop-skipping-dialogs-by-date.patch`](../patches/android/0365-fix-stop-skipping-dialogs-by-date.patch) |
+| [`0339-fix-stop-skipping-dialogs-by-date.patch`](../patches/android/0339-fix-stop-skipping-dialogs-by-date.patch) |
 
 <a id="a025"></a>
 
@@ -561,7 +545,7 @@ A display-only Android adaptation: when a reply begins with a leading blockquote
 
 | patch |
 |---|
-| [`0376-feat-promote-matching-reply-quotes.patch`](../patches/android/0376-feat-promote-matching-reply-quotes.patch) |
+| [`0348-feat-promote-matching-reply-quotes.patch`](../patches/android/0348-feat-promote-matching-reply-quotes.patch) |
 
 <a id="a027"></a>
 
@@ -575,7 +559,7 @@ Tracks inbound wallet transactions per account with a bounded, persisted seen-id
 
 | patch |
 |---|
-| [`0379-feat-notify-incoming-money-transfers.patch`](../patches/android/0379-feat-notify-incoming-money-transfers.patch) |
+| [`0351-feat-notify-incoming-money-transfers.patch`](../patches/android/0351-feat-notify-incoming-money-transfers.patch) |
 
 <a id="a028"></a>
 
@@ -589,7 +573,7 @@ After two pre-data connect timeouts on one download slot, the native socket latc
 
 | patch |
 |---|
-| [`0372-fix-fall-back-stalled-downloads.patch`](../patches/android/0372-fix-fall-back-stalled-downloads.patch) |
+| [`0344-fix-fall-back-stalled-downloads.patch`](../patches/android/0344-fix-fall-back-stalled-downloads.patch) |
 
 <a id="a029"></a>
 
@@ -601,7 +585,7 @@ Adds independent custom font selection per UI role (headings and names, message 
 
 | patch |
 |---|
-| [`0386-feat-add-custom-app-fonts-per-ui-role.patch`](../patches/android/0386-feat-add-custom-app-fonts-per-ui-role.patch) |
+| [`0358-feat-add-custom-app-fonts-per-ui-role.patch`](../patches/android/0358-feat-add-custom-app-fonts-per-ui-role.patch) |
 
 <a id="a030"></a>
 
@@ -613,7 +597,7 @@ Adds a `tele → chats → Chat features` toggle (default off) that unlocks Tele
 
 | patch |
 |---|
-| [`0387-feat-unlock-on-device-speech-to-text-without-premium.patch`](../patches/android/0387-feat-unlock-on-device-speech-to-text-without-premium.patch) |
+| [`0359-feat-unlock-on-device-speech-to-text-without-premium.patch`](../patches/android/0359-feat-unlock-on-device-speech-to-text-without-premium.patch) |
 
 <a id="a031"></a>
 
@@ -625,7 +609,7 @@ Adds a `tele → chats → Chat features` toggle (default off) so long-pressing 
 
 | patch |
 |---|
-| [`0388-feat-open-calendar-on-floating-date-long-press.patch`](../patches/android/0388-feat-open-calendar-on-floating-date-long-press.patch) |
+| [`0360-feat-open-calendar-on-floating-date-long-press.patch`](../patches/android/0360-feat-open-calendar-on-floating-date-long-press.patch) |
 
 <a id="a032"></a>
 
@@ -637,7 +621,7 @@ Adds a `tele → interface → appearance` toggle (default off) that adds a Gene
 
 | patch |
 |---|
-| [`0389-feat-generate-colors-for-standard-themes-from-system.patch`](../patches/android/0389-feat-generate-colors-for-standard-themes-from-system.patch) |
+| [`0361-feat-generate-colors-for-standard-themes-from-system.patch`](../patches/android/0361-feat-generate-colors-for-standard-themes-from-system.patch) |
 
 <a id="a033"></a>
 
@@ -649,7 +633,7 @@ Adds a `tele → interface → bottom bar` toggle (default off) that enables the
 
 | patch |
 |---|
-| [`0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch`](../patches/android/0390-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch) |
+| [`0362-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch`](../patches/android/0362-feat-enable-news-feed-toggle-and-bottom-bar-tab.patch) |
 
 <a id="a034"></a>
 
@@ -661,7 +645,7 @@ Adds a `tele → interface → bottom bar` toggle (default off) that offers a di
 
 | patch |
 |---|
-| [`0391-feat-separate-channel-chats-and-news-actions.patch`](../patches/android/0391-feat-separate-channel-chats-and-news-actions.patch) |
+| [`0363-feat-separate-channel-chats-and-news-actions.patch`](../patches/android/0363-feat-separate-channel-chats-and-news-actions.patch) |
 
 <a id="a035"></a>
 
@@ -673,8 +657,8 @@ Adds a Shot action to `NewsActivity` post menus when Shot is enabled, opening a 
 
 | patch |
 |---|
-| [`0394-feat-add-shot-for-news-feed-cards.patch`](../patches/android/0394-feat-add-shot-for-news-feed-cards.patch) |
-| [`0406-feat-truncate-long-News-Shot-posts-by-default-with-F.patch`](../patches/android/0406-feat-truncate-long-News-Shot-posts-by-default-with-F.patch) |
+| [`0366-feat-add-shot-for-news-feed-cards.patch`](../patches/android/0366-feat-add-shot-for-news-feed-cards.patch) |
+| [`0376-feat-truncate-long-News-Shot-posts-by-default-with-F.patch`](../patches/android/0376-feat-truncate-long-News-Shot-posts-by-default-with-F.patch) |
 
 <a id="a036"></a>
 
@@ -686,5 +670,5 @@ Adds a glass folder tabs bar below the `For you / Added` switcher on the News `A
 
 | patch |
 |---|
-| [`0395-feat-add-user-folder-tabs-and-folder-actions-to-news.patch`](../patches/android/0395-feat-add-user-folder-tabs-and-folder-actions-to-news.patch) |
+| [`0367-feat-add-user-folder-tabs-and-folder-actions-to-news.patch`](../patches/android/0367-feat-add-user-folder-tabs-and-folder-actions-to-news.patch) |
 
