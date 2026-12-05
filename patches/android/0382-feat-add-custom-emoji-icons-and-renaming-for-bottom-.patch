@@ -1,0 +1,1039 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 5 Dec 2026 23:38:15 +0300
+Subject: [PATCH] feat: add custom emoji icons and renaming for bottom tabs
+
+---
+ .../ui/Components/AnimatedFileDrawable.java   |   5 +-
+ .../ui/Components/glass/GlassTabView.java     | 260 ++++++++++++-
+ .../org/telegram/ui/MainTabsActivity.java     |  81 +++-
+ .../ui/SelectAnimatedEmojiDialog.java         |   2 +-
+ .../main/java/tele/helpers/MainTabsConfig.kt  |  12 +-
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   5 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   5 +
+ .../java/tele/ui/settings/TeleTabsActivity.kt | 350 ++++++++++++++----
+ 8 files changed, 636 insertions(+), 84 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/AnimatedFileDrawable.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/AnimatedFileDrawable.java
+index 28c27e3241..51574f012e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/AnimatedFileDrawable.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/AnimatedFileDrawable.java
+@@ -404,11 +404,10 @@ public final class AnimatedFileDrawable extends BitmapDrawable implements Animat
+                     if (!isStaticVideoDetected) {
+                         isStaticVideoDetected = mDecoder.isStaticVideoDetected();
+                     }
+-                    if (metaData[3] < lastTimeStamp) {
+-                        isRestarted = true;
+-                    }
+                     if (seekWas) {
+                         lastTimeStamp = metaData[3];
++                    } else if (metaData[3] < lastTimeStamp) {
++                        isRestarted = true;
+                     }
+ 
+                     backgroundBuffer.time = metaData[3];
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
+index 812c29a0d1..03d4114267 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/glass/GlassTabView.java
+@@ -29,15 +29,22 @@ import androidx.core.math.MathUtils;
+ import org.telegram.messenger.AndroidUtilities;
+ import org.telegram.messenger.ContactsController;
+ import org.telegram.messenger.DocumentObject;
++import org.telegram.messenger.FileLoader;
++import org.telegram.messenger.ImageLoader;
+ import org.telegram.messenger.ImageLocation;
++import org.telegram.messenger.ImageReceiver;
+ import org.telegram.messenger.LocaleController;
+ import org.telegram.messenger.MediaDataController;
++import org.telegram.messenger.MessageObject;
+ import org.telegram.messenger.MessagesController;
+ import org.telegram.messenger.R;
++import org.telegram.messenger.SvgHelper;
+ import org.telegram.messenger.UserConfig;
+ import org.telegram.tgnet.TLObject;
+ import org.telegram.tgnet.TLRPC;
+ import org.telegram.ui.ActionBar.Theme;
++import org.telegram.ui.Components.AnimatedEmojiDrawable;
++import org.telegram.ui.Components.AnimatedFileDrawable;
+ import org.telegram.ui.Components.AnimatedTextView;
+ import org.telegram.ui.Components.AvatarDrawable;
+ import org.telegram.ui.Components.BackupImageView;
+@@ -255,8 +262,12 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
+     }
+ 
+     public void setSelected(boolean selected, boolean animated) {
++        final boolean wasSelected = isSelectedAnimator.getValue();
+         isSelectedAnimator.setValue(selected, animated);
+         checkPlayAnimation(animated);
++        if (selected && !wasSelected && animated && teleEmojiId != 0) {
++            tele_playEmojiAnimation();
++        }
+ 
+         textView.setTypeface(selected ? AndroidUtilities.getTypeface(AndroidUtilities.TYPEFACE_ROBOTO_EXTRA_BOLD) : AndroidUtilities.bold());
+     }
+@@ -551,11 +562,209 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
+     }
+ 
+     public void updateUserAvatar(int currentAccount) {
++        if (teleEmojiId != 0) {
++            return;
++        }
+         TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(UserConfig.getInstance(currentAccount).getClientUserId());
+         AvatarDrawable avatarDrawable = new AvatarDrawable(user);
+         backupImageView.setForUserOrChat(user, avatarDrawable);
+     }
+ 
++    private long teleEmojiId;
++    private int teleEmojiAccount;
++    private boolean teleHasCustomTitle;
++
++    public boolean tele_hasCustomEmoji() {
++        return teleEmojiId != 0;
++    }
++
++    public boolean tele_hasCustomTitle() {
++        return teleHasCustomTitle;
++    }
++
++    public void tele_setCustomTitle(CharSequence title) {
++        teleHasCustomTitle = !TextUtils.isEmpty(title);
++        if (teleHasCustomTitle) {
++            textView.setText(title);
++        }
++    }
++
++    /** tele: a tab whose icon is a user-chosen custom emoji; .tgs/.webm plays once when tapped. */
++    public static GlassTabView tele_createEmojiTab(Context context, Theme.ResourcesProvider resourcesProvider, int currentAccount, long emojiId, CharSequence title) {
++        GlassTabView tab = new GlassTabView(context);
++        tab.resourcesProvider = resourcesProvider;
++        tab.textView.setText(title);
++        tab.imageView.setVisibility(GONE);
++        tab.teleEmojiId = emojiId;
++        tab.teleEmojiAccount = currentAccount;
++
++        BackupImageView backupImageView = new BackupImageView(context);
++        int iconSize = tele.TeleConfig.MAIN_TABS_ICON_SIZE.getValue();
++        backupImageView.setRoundRadius(0);
++        ImageReceiver ir = backupImageView.getImageReceiver();
++        ir.setAllowDecodeSingleFrame(true);
++        ir.setAllowStartAnimation(false);
++        ir.setAllowStartLottieAnimation(false);
++        ir.setAutoRepeat(2);
++        ir.setAutoRepeatCount(1);
++        ir.setVideoThumbIsSame(true);
++        tab.backupImageView = backupImageView;
++        tab.teleIconSize = iconSize;
++        tab.addView(backupImageView, LayoutHelper.createFrame(iconSize, iconSize, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 0, 0, 0));
++
++        tab.colorDefault = Theme.getColor(Theme.key_glass_tabUnselected, resourcesProvider);
++        tab.colorSelected = Theme.getColor(Theme.key_glass_tabSelected, resourcesProvider);
++        tab.colorSelectedText = Theme.getColor(Theme.key_glass_tabSelectedText, resourcesProvider);
++        tab.applyColors();
++
++        TLRPC.Document doc = AnimatedEmojiDrawable.findDocument(currentAccount, emojiId);
++        if (doc != null) {
++            tab.teleBindEmojiDocument(doc);
++        } else {
++            AnimatedEmojiDrawable.getDocumentFetcher(currentAccount).fetchDocument(emojiId, document -> {
++                AndroidUtilities.runOnUIThread(() -> {
++                    if (tab.teleEmojiId == emojiId && document != null) {
++                        tab.teleBindEmojiDocument(document);
++                    }
++                });
++            });
++        }
++        return tab;
++    }
++
++    private void teleBindEmojiDocument(TLRPC.Document document) {
++        if (backupImageView == null || document == null) {
++            return;
++        }
++        final int size = Math.max(teleIconSize, 24);
++        final String baseFilter = size + "_" + size;
++        final String mediaFilter;
++        final Drawable thumbDrawable;
++        final ImageLocation thumbLocation;
++        final String thumbFilter;
++        if ("video/webm".equals(document.mime_type)) {
++            mediaFilter = baseFilter + "_" + ImageLoader.AUTOPLAY_FILTER;
++            thumbDrawable = DocumentObject.getSvgThumb(document.thumbs, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f, true);
++            TLRPC.PhotoSize thumb = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, 90);
++            thumbLocation = thumb != null ? ImageLocation.getForDocument(thumb, document) : null;
++            thumbFilter = thumbLocation != null ? baseFilter : null;
++        } else if ("application/x-tgsticker".equals(document.mime_type)) {
++            mediaFilter = baseFilter;
++            SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document.thumbs, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
++            if (svgThumb != null && MessageObject.isAnimatedStickerDocument(document, true)) {
++                svgThumb.overrideWidthAndHeight(512, 512);
++            }
++            thumbDrawable = svgThumb;
++            thumbLocation = null;
++            thumbFilter = null;
++        } else {
++            mediaFilter = baseFilter;
++            thumbDrawable = DocumentObject.getSvgThumb(document.thumbs, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
++            thumbLocation = null;
++            thumbFilter = null;
++        }
++        final boolean adaptive = MessageObject.isTextColorEmoji(document);
++        needUpdateBackupViewColor = adaptive;
++        if (!adaptive) {
++            backupImageView.setColorFilter(null);
++        }
++        ImageReceiver ir = backupImageView.getImageReceiver();
++        ir.setCurrentAccount(teleEmojiAccount);
++        ir.setUniqKeyPrefix("tele_tab_");
++        ir.setAllowDecodeSingleFrame(true);
++        ir.setAllowStartAnimation(false);
++        ir.setAllowStartLottieAnimation(false);
++        ir.setAutoRepeat(2);
++        ir.setAutoRepeatCount(1);
++        ir.setImage(
++            ImageLocation.getForDocument(document), mediaFilter,
++            thumbLocation, thumbFilter,
++            null, null,
++            thumbDrawable,
++            document.size,
++            null,
++            document,
++            1
++        );
++        applyColors();
++        invalidate();
++    }
++
++    @Override
++    protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        teleResetEmojiToStart();
++        if (teleEmojiId != 0) {
++            post(this::teleResetEmojiToStart);
++        }
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        teleResetEmojiToStart();
++        super.onDetachedFromWindow();
++    }
++
++    private void teleResetEmojiToStart() {
++        if (teleEmojiId == 0 || backupImageView == null) {
++            return;
++        }
++        ImageReceiver ir = backupImageView.getImageReceiver();
++        ir.setAllowStartAnimation(false);
++        ir.setAllowStartLottieAnimation(false);
++        RLottieDrawable lottie = ir.getLottieAnimation();
++        if (lottie != null) {
++            lottie.stop();
++            lottie.setAutoRepeat(2);
++            lottie.setAutoRepeatCount(1);
++            lottie.setProgress(0f);
++            backupImageView.invalidate();
++            return;
++        }
++        AnimatedFileDrawable anim = ir.getAnimation();
++        if (anim != null) {
++            anim.setAllowDecodeSingleFrame(true);
++            anim.stop();
++            anim.repeatCount = 0;
++            anim.seekTo(0, false, true);
++            backupImageView.invalidate();
++            return;
++        }
++        ir.stopAnimation();
++    }
++
++    /** tele: play the custom emoji animation (.tgs or .webm) once on tap. */
++    public void tele_playEmojiAnimation() {
++        if (teleEmojiId == 0 || backupImageView == null) {
++            return;
++        }
++        ImageReceiver ir = backupImageView.getImageReceiver();
++        ir.setAllowStartAnimation(false);
++        ir.setAllowStartLottieAnimation(false);
++        ir.setAutoRepeat(2);
++        ir.setAutoRepeatCount(1);
++        RLottieDrawable lottie = ir.getLottieAnimation();
++        if (lottie != null) {
++            lottie.stop();
++            lottie.setAutoRepeat(2);
++            lottie.setAutoRepeatCount(1);
++            lottie.setCurrentFrame(0, true, true);
++            lottie.restart(true);
++            backupImageView.invalidate();
++            return;
++        }
++        AnimatedFileDrawable anim = ir.getAnimation();
++        if (anim != null) {
++            anim.repeatCount = 0;
++            anim.setUseSharedQueue(true);
++            anim.seekTo(0, false, true);
++            anim.start();
++            backupImageView.invalidate();
++            return;
++        }
++        ir.startAnimation(true);
++    }
++
+     /** A tab with the avatar of a chat: the caller fills the image and the colours like {@link #createAvatar} does. */
+     public static GlassTabView tele_createDialogAvatar(Context context, Theme.ResourcesProvider resourcesProvider, CharSequence title) {
+         GlassTabView tab = new GlassTabView(context);
+@@ -901,7 +1110,56 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
+         PIN(TabAnimationType.STATIC, R.drawable.msg_pin),
+         ADD_CONTACT(TabAnimationType.STATIC, R.drawable.msg_contact_add),
+         DOWNLOAD(TabAnimationType.STATIC, R.drawable.msg_download),
+-        TRANSLATE(TabAnimationType.STATIC, R.drawable.msg_translate);
++        TRANSLATE(TabAnimationType.STATIC, R.drawable.msg_translate),
++        STAR(TabAnimationType.STATIC, R.drawable.msg_fave),
++        HEART(TabAnimationType.STATIC, R.drawable.msg_reactions),
++        LOCK(TabAnimationType.STATIC, R.drawable.msg_secret),
++        BELL(TabAnimationType.STATIC, R.drawable.msg_notifications),
++        PALETTE(TabAnimationType.STATIC, R.drawable.msg_palette),
++        THEME(TabAnimationType.STATIC, R.drawable.msg_theme),
++        CUSTOMIZE(TabAnimationType.STATIC, R.drawable.msg_customize),
++        STATS(TabAnimationType.STATIC, R.drawable.msg_stats),
++        SPEED(TabAnimationType.STATIC, R.drawable.msg_speed),
++        RECENT(TabAnimationType.STATIC, R.drawable.msg_recent),
++        TOPICS(TabAnimationType.STATIC, R.drawable.msg_topics),
++        STORIES(TabAnimationType.STATIC, R.drawable.msg_menu_stories),
++        MENTION(TabAnimationType.STATIC, R.drawable.msg_mention),
++        QR(TabAnimationType.STATIC, R.drawable.msg_qrcode),
++        LANGUAGE(TabAnimationType.STATIC, R.drawable.msg_language),
++        MAP(TabAnimationType.STATIC, R.drawable.msg_map),
++        MIC(TabAnimationType.STATIC, R.drawable.msg_tabs_mic1),
++        CARD(TabAnimationType.STATIC, R.drawable.msg_payment_card),
++        EYE(TabAnimationType.STATIC, R.drawable.msg_seen),
++        MASK(TabAnimationType.STATIC, R.drawable.msg_mask),
++        LIGHTNING(TabAnimationType.STATIC, R.drawable.msg_instant),
++        LIST(TabAnimationType.STATIC, R.drawable.msg_list),
++        MESSAGE(TabAnimationType.STATIC, R.drawable.msg_message),
++        EDIT(TabAnimationType.STATIC, R.drawable.msg_edit),
++        SEND(TabAnimationType.STATIC, R.drawable.msg_send),
++        DISCUSS(TabAnimationType.STATIC, R.drawable.msg_discuss),
++        ADMINS(TabAnimationType.STATIC, R.drawable.msg_admins),
++        SPOILER(TabAnimationType.STATIC, R.drawable.msg_spoiler),
++        TEXT(TabAnimationType.STATIC, R.drawable.msg_text_outlined),
++        REPLACE(TabAnimationType.STATIC, R.drawable.msg_replace),
++        RESET(TabAnimationType.STATIC, R.drawable.msg_reset),
++        SMILES(TabAnimationType.STATIC, R.drawable.msg_emoji_smiles),
++        TRASH(TabAnimationType.STATIC, R.drawable.msg_delete),
++        PLUS(TabAnimationType.STATIC, R.drawable.msg_add),
++        FORWARD(TabAnimationType.STATIC, R.drawable.msg_forward),
++        COPY(TabAnimationType.STATIC, R.drawable.msg_copy),
++        BRUSH(TabAnimationType.STATIC, R.drawable.msg_header_draw),
++        SUN(TabAnimationType.STATIC, R.drawable.msg_brightness_high),
++        PHOTOS(TabAnimationType.STATIC, R.drawable.msg_photos),
++        ANNOUNCE(TabAnimationType.STATIC, R.drawable.msg_psa),
++        SCREENCAST(TabAnimationType.STATIC, R.drawable.msg_screencast),
++        SILENT(TabAnimationType.STATIC, R.drawable.msg_silent),
++        USER_SEARCH(TabAnimationType.STATIC, R.drawable.msg_user_search),
++        ADD_FOLDER(TabAnimationType.STATIC, R.drawable.msg_addfolder),
++        READ(TabAnimationType.STATIC, R.drawable.msg_markread),
++        UNREAD(TabAnimationType.STATIC, R.drawable.msg_markunread),
++        LIKE(TabAnimationType.STATIC, R.drawable.msg_rate_up),
++        SHIELD(TabAnimationType.STATIC, R.drawable.msg_permissions),
++        OPEN_IN(TabAnimationType.STATIC, R.drawable.msg_openin);
+ 
+         public final @RawRes int iconToFilled;
+         public final @RawRes int iconToOutline;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
+index 5992abade6..a20d2713a9 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/MainTabsActivity.java
+@@ -1820,8 +1820,43 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+ 
+     private GlassTabView teleBuildPageTab(tele.helpers.MainTabsConfig.Slot slot, int position) {
+         final String kind = slot.getKind();
++        final String customTitle = slot.getCustomTitle();
++        final long emojiId = slot.getEmojiId();
+         final GlassTabView tab;
+-        if (slot.isMiniApp()) {
++        if (emojiId != 0L) {
++            final CharSequence label;
++            if (!customTitle.isEmpty()) {
++                label = customTitle;
++            } else if (slot.isMiniApp()) {
++                label = tele.ui.TeleMiniAppFragment.title(currentAccount, slot.getBotId());
++            } else if (tele.helpers.MainTabsConfig.KIND_PROFILE.equals(kind)) {
++                label = getString(R.string.MainTabsProfile);
++            } else {
++                final CharSequence pageTitle = tele.helpers.MainTabsConfig.pageTitle(currentAccount, slot);
++                if (pageTitle != null) {
++                    label = pageTitle;
++                } else {
++                    final int titleRes = tele.helpers.MainTabsConfig.titleResOf(kind);
++                    label = titleRes != 0 ? tele.helpers.TeleLowercase.lc(getString(titleRes)) : getString(teleTitleRes(kind));
++                }
++            }
++            tab = GlassTabView.tele_createEmojiTab(getContext(), resourceProvider, currentAccount, emojiId, label);
++            if (slot.isMiniApp()) {
++                tab.setCounter(null, false, false);
++                tab.setOnLongClickListener(v -> {
++                    presentFragment(new tele.ui.settings.TeleTabsActivity());
++                    return true;
++                });
++            } else if (tele.helpers.MainTabsConfig.KIND_PROFILE.equals(kind)) {
++                tab.setOnLongClickListener(this::openAccountSelector);
++            } else if (tele.helpers.MainTabsConfig.KIND_CHATS.equals(kind) || slot.isFolder()) {
++                tab.setOnLongClickListener(this::openFoldersSelector);
++            } else if (tele.helpers.MainTabsConfig.KIND_CONTACTS.equals(kind)) {
++                tab.setOnLongClickListener(this::openContactsSelector);
++            } else if (tele.helpers.MainTabsConfig.KIND_CALLS.equals(kind)) {
++                tab.setOnLongClickListener(this::teleOpenCallsSelector);
++            }
++        } else if (slot.isMiniApp()) {
+             tab = GlassTabView.tele_createDialogAvatar(getContext(), resourceProvider, tele.ui.TeleMiniAppFragment.title(currentAccount, slot.getBotId()));
+             teleSetMiniAppAvatar(tab, slot.getBotId());
+             tab.setCounter(null, false, false);
+@@ -1854,6 +1889,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+                 tab.setOnLongClickListener(this::openFoldersSelector);
+             }
+         }
++        if (!customTitle.isEmpty()) {
++            tab.tele_setCustomTitle(customTitle);
++        }
+         final int page = position;
+         tab.setOnClickListener(v -> teleOnPageTabClicked(page));
+         return tab;
+@@ -1922,18 +1960,31 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+ 
+     private GlassTabView teleBuildShortcutTab(tele.helpers.MainTabsConfig.Slot slot) {
+         final GlassTabView tab;
+-        if (slot.isActionShortcut() || tele.helpers.MainTabsConfig.KIND_SAVED.equals(slot.getKind())) {
++        final String customTitle = slot.getCustomTitle();
++        final long emojiId = slot.getEmojiId();
++        if (emojiId != 0L) {
++            final CharSequence label = !customTitle.isEmpty()
++                ? customTitle
++                : (slot.isActionShortcut() || tele.helpers.MainTabsConfig.KIND_SAVED.equals(slot.getKind())
++                    ? getString(teleTitleRes(slot.getKind()))
++                    : teleDialogTitle(teleDialogIdOf(slot)));
++            tab = GlassTabView.tele_createEmojiTab(getContext(), resourceProvider, currentAccount, emojiId, label);
++        } else if (slot.isActionShortcut() || tele.helpers.MainTabsConfig.KIND_SAVED.equals(slot.getKind())) {
+             tab = GlassTabView.createMainTab(getContext(), resourceProvider, teleAnimationOf(slot), teleTitleRes(slot.getKind()));
+         } else {
+             final long dialogId = teleDialogIdOf(slot);
+             tab = GlassTabView.tele_createDialogAvatar(getContext(), resourceProvider, teleDialogTitle(dialogId));
+             teleSetAvatar(tab, dialogId);
+         }
++        if (!customTitle.isEmpty()) {
++            tab.tele_setCustomTitle(customTitle);
++        }
+         tab.setCounter(null, false, false);
+         tab.setOnClickListener(v -> {
+             if (viewPager.isManualScrolling() || viewPager.isTouch()) {
+                 return;
+             }
++            tab.tele_playEmojiAnimation();
+             teleOpenShortcut(slot);
+         });
+         tab.setOnLongClickListener(v -> teleOpenShortcutMenu(v, slot));
+@@ -1966,6 +2017,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+             return;
+         }
+         if (viewPager.getCurrentPosition() == position) {
++            if (tabs != null) {
++                for (int a = 0; a < tabs.length && a < teleTabPagePositions.size(); a++) {
++                    if (teleTabPagePositions.get(a) == position) {
++                        tabs[a].tele_playEmojiAnimation();
++                        break;
++                    }
++                }
++            }
+             final BaseFragment fragment = getCurrentVisibleFragment();
+             if (position == teleChatsPagePosition() && fragment instanceof DialogsActivity
+                     && tele.TeleConfig.CHATS_TAB_DOUBLE_TAP_ALL.getValue()
+@@ -2080,7 +2139,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+                 if (botId == 0) {
+                     continue;
+                 }
+-                tabs[a].setText(tele.ui.TeleMiniAppFragment.title(currentAccount, botId));
++                if (!tabs[a].tele_hasCustomTitle()) {
++                    tabs[a].setText(tele.ui.TeleMiniAppFragment.title(currentAccount, botId));
++                }
+                 teleSetMiniAppAvatar(tabs[a], botId);
+                 changed = true;
+             }
+@@ -2090,7 +2151,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+             if (dialogId == 0) {
+                 continue;
+             }
+-            tabs[a].setText(teleDialogTitle(dialogId));
++            if (!tabs[a].tele_hasCustomTitle()) {
++                tabs[a].setText(teleDialogTitle(dialogId));
++            }
+             teleSetAvatar(tabs[a], dialogId);
+             changed = true;
+         }
+@@ -2100,6 +2163,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+     }
+ 
+     private void teleSetAvatar(GlassTabView tab, long dialogId) {
++        if (tab.tele_hasCustomEmoji()) {
++            return;
++        }
+         final BackupImageView image = tab.getBackupImageView();
+         if (image == null) {
+             return;
+@@ -2108,11 +2174,16 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
+     }
+ 
+     private void teleSetMiniAppAvatar(GlassTabView tab, long botId) {
++        if (tab.tele_hasCustomEmoji()) {
++            return;
++        }
+         final TLRPC.User user = getMessagesController().getUser(botId);
+         final BackupImageView image = tab.getBackupImageView();
+         if (user != null && image != null) {
+             tab.setAttachBotUser(user, currentAccount);
+-            tab.setText(tele.ui.TeleMiniAppFragment.title(currentAccount, botId));
++            if (!tab.tele_hasCustomTitle()) {
++                tab.setText(tele.ui.TeleMiniAppFragment.title(currentAccount, botId));
++            }
+         } else if (image != null) {
+             tele.helpers.MainTabsAvatars.bind(image, currentAccount, botId, 22f);
+         }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/SelectAnimatedEmojiDialog.java b/TMessagesProj/src/main/java/org/telegram/ui/SelectAnimatedEmojiDialog.java
+index 56c1395259..8a4d58bdbc 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/SelectAnimatedEmojiDialog.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/SelectAnimatedEmojiDialog.java
+@@ -4314,7 +4314,7 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
+         }
+     }
+ 
+-    private int getCacheType() {
++    protected int getCacheType() {
+ //        if (type == TYPE_STICKER_SET_EMOJI) {
+ //            return AnimatedEmojiDrawable.CACHE_TYPE_ALERT_STANDARD_EMOJI;
+ //        }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MainTabsConfig.kt b/TMessagesProj/src/main/java/tele/helpers/MainTabsConfig.kt
+index 57b9002475..bdf3d68d82 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/MainTabsConfig.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/MainTabsConfig.kt
+@@ -222,7 +222,13 @@ object MainTabsConfig {
+     )
+     private val ACTION_SHORTCUT_KINDS = setOf(KIND_NEW_MESSAGE, KIND_CAMERA, KIND_CONTACTS_SAVED)
+ 
+-    class Slot(val kind: String, val iconName: String = "", val botHash: Long = 0L) {
++    class Slot(
++        val kind: String,
++        val iconName: String = "",
++        val botHash: Long = 0L,
++        val emojiId: Long = 0L,
++        val customTitle: String = ""
++    ) {
+         val key: String get() = kind
+         val isActionShortcut: Boolean get() = kind in ACTION_SHORTCUT_KINDS
+         val isShortcut: Boolean get() = kind == KIND_SAVED || kind.startsWith(KIND_CHAT_PREFIX) || isActionShortcut
+@@ -358,6 +364,8 @@ object MainTabsConfig {
+             object_.put("kind", slot.kind)
+             if (slot.iconName.isNotEmpty()) object_.put("icon", slot.iconName)
+             if (slot.botHash != 0L) object_.put("hash", slot.botHash)
++            if (slot.emojiId != 0L) object_.put("emoji", slot.emojiId)
++            if (slot.customTitle.isNotEmpty()) object_.put("title", slot.customTitle)
+             array.put(object_)
+         }
+         return JSONObject().put("version", 1).put("slots", array).toString()
+@@ -377,7 +385,7 @@ object MainTabsConfig {
+                     KIND_DATA_USAGE -> KIND_SETTINGS_DATA_USAGE
+                     else -> storedKind
+                 }
+-                out.add(Slot(kind, object_.optString("icon", ""), object_.optLong("hash", 0L)))
++                out.add(Slot(kind, object_.optString("icon", ""), object_.optLong("hash", 0L), object_.optLong("emoji", 0L), object_.optString("title", "")))
+             }
+             out
+         }.getOrElse {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 2715a4629f..56da060f63 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1922,5 +1922,10 @@ object TeleTextRu {
+         "Full post" to "Полный пост",
+         "Don't send post reading statistics" to "Не отправлять статистику чтения постов",
+         "Stops sending post reading time and view metrics to Telegram." to "Не отправляет в Telegram время чтения постов и метрики просмотра.",
++        "Icons" to "Иконки",
++        "Reset icon" to "Сбросить иконку",
++        "Rename" to "Переименовать",
++        "Tab name" to "Название вкладки",
++        "Leave empty to use the default name." to "Оставьте пустым для названия по умолчанию.",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index fbf0c89a5f..8a8fa2db47 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1922,5 +1922,10 @@ object TeleTextUk {
+         "Full post" to "Повний пост",
+         "Don't send post reading statistics" to "Не надсилати статистику читання постів",
+         "Stops sending post reading time and view metrics to Telegram." to "Не надсилає в Telegram час читання постів і метрики перегляду.",
++        "Icons" to "Іконки",
++        "Reset icon" to "Скинути іконку",
++        "Rename" to "Перейменувати",
++        "Tab name" to "Назва вкладки",
++        "Leave empty to use the default name." to "Залиште порожнім для назви за замовчуванням.",
+     )
+ }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleTabsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleTabsActivity.kt
+index 9ed0c9a225..423205cda1 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleTabsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleTabsActivity.kt
+@@ -9,11 +9,13 @@ import android.graphics.PorterDuffColorFilter
+ import android.graphics.drawable.Drawable
+ import android.os.Bundle
+ import androidx.core.content.ContextCompat
++import android.text.InputType
+ import android.util.TypedValue
+ import android.view.Gravity
+ import android.view.MotionEvent
+ import android.view.View
+ import android.view.ViewGroup
++import android.view.inputmethod.EditorInfo
+ import android.widget.FrameLayout
+ import android.widget.LinearLayout
+ import android.widget.ScrollView
+@@ -32,6 +34,7 @@ import org.telegram.messenger.R
+ import org.telegram.messenger.UserConfig
+ import org.telegram.messenger.UserObject
+ import org.telegram.tgnet.TLRPC
++import org.telegram.tgnet.tl.TL_stars
+ import org.telegram.ui.ActionBar.ActionBar
+ import org.telegram.ui.ActionBar.ActionBarMenuSubItem
+ import org.telegram.ui.ActionBar.AlertDialog
+@@ -44,9 +47,11 @@ import org.telegram.ui.Cells.TextSettingsCell
+ import org.telegram.ui.Cells.SlideIntChooseView
+ import org.telegram.ui.Cells.TextCheckCell
+ import org.telegram.ui.DialogsActivity
++import org.telegram.ui.SelectAnimatedEmojiDialog
+ import org.telegram.ui.Components.AnimatedEmojiDrawable
+ import org.telegram.ui.Components.AvatarDrawable
+ import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.EditTextBoldCursor
+ import org.telegram.ui.Components.FolderDrawable
+ import org.telegram.ui.Components.ItemOptions
+ import org.telegram.ui.Components.LayoutHelper
+@@ -134,11 +139,15 @@ class TeleTabsActivity : BaseFragment() {
+     private fun showSlotMenu(anchor: View, index: Int) {
+         val slot = slots.getOrNull(index) ?: return
+         val options = ItemOptions.makeOptions(this, anchor)
+-        if ((slot.isPage || slot.isActionShortcut || slot.kind == MainTabsConfig.KIND_SAVED) && slot.kind != MainTabsConfig.KIND_PROFILE && !slot.isMiniApp) {
+-            options.add(R.drawable.msg_edit, lc("Change icon")) { showIconSheet(slot) }
++        options.add(R.drawable.msg_emoji_smiles, lc("Change icon")) { showIconSheet(slot) }
++        if (slot.emojiId != 0L) {
++            options.add(R.drawable.msg_reset, lc("Reset icon")) { setEmoji(slot, 0L) }
++        }
++        if (MainTabsConfig.labelsMode() != MainTabsConfig.LABELS_ICONS) {
++            options.add(R.drawable.msg_text_outlined, lc("Rename")) { showRenameDialog(slot) }
+         }
+         if (slot.kind != MainTabsConfig.KIND_CHATS) {
+-            options.add(R.drawable.msg_edit, lc("Replace")) {
++            options.add(R.drawable.msg_replace, lc("Replace")) {
+                 replaceIndex = slots.indexOfFirst { it.key == slot.key }
+                 if (replaceIndex >= 0) showAddMenu(anchor) else replaceIndex = -1
+             }
+@@ -483,16 +492,103 @@ class TeleTabsActivity : BaseFragment() {
+         if (index < 0) {
+             return
+         }
+-        slots[index] = MainTabsConfig.Slot(slot.kind, name, slot.botHash)
++        slots[index] = MainTabsConfig.Slot(slot.kind, name, slot.botHash, 0L, slot.customTitle)
+         save()
+         adapter?.notifyDataSetChanged()
+     }
+ 
++    private fun setEmoji(slot: MainTabsConfig.Slot, emojiId: Long) {
++        val index = slots.indexOfFirst { it.key == slot.key }
++        if (index < 0) {
++            return
++        }
++        slots[index] = MainTabsConfig.Slot(slot.kind, slot.iconName, slot.botHash, emojiId, slot.customTitle)
++        save()
++        adapter?.notifyDataSetChanged()
++    }
++
++    private fun setCustomTitle(slot: MainTabsConfig.Slot, title: String) {
++        val index = slots.indexOfFirst { it.key == slot.key }
++        if (index < 0) {
++            return
++        }
++        slots[index] = MainTabsConfig.Slot(slot.kind, slot.iconName, slot.botHash, slot.emojiId, title)
++        save()
++        adapter?.notifyDataSetChanged()
++    }
++
++    private fun showRenameDialog(slot: MainTabsConfig.Slot) {
++        val context = parentActivity ?: return
++        val builder = AlertDialog.Builder(context, resourceProvider)
++        builder.setTitle(lc("Tab name"))
++
++        val container = LinearLayout(context)
++        container.orientation = LinearLayout.VERTICAL
++        container.setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(8f), AndroidUtilities.dp(24f), AndroidUtilities.dp(4f))
++
++        val input = EditTextBoldCursor(context)
++        input.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
++        input.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourceProvider))
++        input.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, resourceProvider))
++        input.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, resourceProvider))
++        input.setCursorSize(AndroidUtilities.dp(20f))
++        input.setCursorWidth(1.5f)
++        input.isSingleLine = true
++        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
++        input.imeOptions = EditorInfo.IME_ACTION_DONE
++        input.hint = titleOf(slot)
++        input.setText(slot.customTitle)
++        input.setSelection(input.text?.length ?: 0)
++        container.addView(input, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 36))
++
++        val hintView = TextView(context)
++        hintView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++        hintView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText3, resourceProvider))
++        hintView.text = lc("Leave empty to use the default name.")
++        container.addView(hintView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0f, 8f, 0f, 0f))
++
++        builder.setView(container)
++        builder.setPositiveButton(LocaleController.getString(R.string.Save)) { _, _ ->
++            setCustomTitle(slot, input.text?.toString()?.trim().orEmpty())
++        }
++        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++        if (slot.customTitle.isNotEmpty()) {
++            builder.setNeutralButton(lc("Reset")) { _, _ ->
++                setCustomTitle(slot, "")
++            }
++        }
++        val dialog = builder.create()
++        input.setOnEditorActionListener { _, actionId, _ ->
++            if (actionId == EditorInfo.IME_ACTION_DONE) {
++                setCustomTitle(slot, input.text?.toString()?.trim().orEmpty())
++                dialog.dismiss()
++                true
++            } else {
++                false
++            }
++        }
++        dialog.setOnShowListener {
++            input.requestFocus()
++            AndroidUtilities.showKeyboard(input)
++        }
++        showDialog(dialog)
++    }
++
++    private fun supportsStockIcons(slot: MainTabsConfig.Slot): Boolean =
++        (slot.isPage || slot.isActionShortcut || slot.kind == MainTabsConfig.KIND_SAVED) &&
++            slot.kind != MainTabsConfig.KIND_PROFILE && !slot.isMiniApp
++
+     private fun showIconSheet(slot: MainTabsConfig.Slot) {
+         val context = parentActivity ?: return
+-        IconSheet(context, resourceProvider, MainTabsConfig.iconNameOf(slot)) { name ->
+-            setIcon(slot, name)
+-        }.show()
++        IconSheet(
++            context,
++            resourceProvider,
++            supportsStockIcons(slot),
++            MainTabsConfig.iconNameOf(slot),
++            slot.emojiId,
++            onPickIcon = { name -> setIcon(slot, name) },
++            onPickEmoji = { emojiId -> setEmoji(slot, emojiId) }
++        ).show()
+     }
+ 
+     private fun showLabelsDialog() {
+@@ -555,6 +651,13 @@ class TeleTabsActivity : BaseFragment() {
+ 
+     private fun createPreviewTab(context: Context, slot: MainTabsConfig.Slot, selected: Boolean): GlassTabView {
+         val tab: GlassTabView = when {
++            slot.emojiId != 0L -> GlassTabView.tele_createEmojiTab(
++                context,
++                resourceProvider,
++                account,
++                slot.emojiId,
++                if (slot.customTitle.isNotEmpty()) slot.customTitle else titleOf(slot)
++            )
+             slot.isMiniApp -> {
+                 val t = GlassTabView.tele_createDialogAvatar(context, resourceProvider, TeleMiniAppFragment.title(account, slot.botId))
+                 val info = MessagesController.getInstance(account).getUser(slot.botId)
+@@ -594,6 +697,9 @@ class TeleTabsActivity : BaseFragment() {
+                 t
+             }
+         }
++        if (slot.customTitle.isNotEmpty()) {
++            tab.setText(slot.customTitle)
++        }
+         tab.isClickable = false
+         tab.isFocusable = false
+         tab.setSelected(selected, false)
+@@ -940,105 +1046,205 @@ class TeleTabsActivity : BaseFragment() {
+         }
+     }
+ 
+-    /** The stock tab animations as a grid of filled previews. */
++    /** Unified tab icon picker: stock animated/static icons and user custom emoji in one sheet. */
+     private inner class IconSheet(
+         context: Context,
+         private val provider: Theme.ResourcesProvider?,
+-        current: String,
+-        private val onPick: (String) -> Unit
++        private val showStockIcons: Boolean,
++        currentIcon: String,
++        currentEmojiId: Long,
++        private val onPickIcon: (String) -> Unit,
++        private val onPickEmoji: (Long) -> Unit
+     ) : BottomSheet(context, true, provider) {
+ 
+         init {
+             fixNavigationBar()
+             setCanDismissWithSwipe(false)
+-            val root = LinearLayout(context)
+-            root.orientation = LinearLayout.VERTICAL
++            setApplyBottomPadding(false)
++
++            val sheetHeight = (AndroidUtilities.displaySize.y * 0.72f).toInt()
++            val container = LinearLayout(context)
++            container.orientation = LinearLayout.VERTICAL
+ 
+             val handle = View(context)
+             handle.background = Theme.createRoundRectDrawable(
+                 AndroidUtilities.dp(2f),
+                 Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText4, provider), 0.6f)
+             )
+-            root.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0))
++            container.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0))
+ 
+             val titleView = TextView(context)
+             titleView.text = lc("Tab icon")
+             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20f)
+             titleView.typeface = AndroidUtilities.bold()
+             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider))
+-            root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 20, 10, 20, 6))
+-
+-            val selectedBackground = Theme.createRoundRectDrawable(
+-                AndroidUtilities.dp(10f),
+-                Theme.multAlpha(Theme.getColor(Theme.key_glass_tabSelected, provider), 0.13f)
+-            )
++            container.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 20, 10, 20, 8))
++
++            val pages = FrameLayout(context)
++            val iconsScroll = if (showStockIcons) ScrollView(context) else null
++            if (iconsScroll != null) {
++                val root = LinearLayout(context)
++                root.orientation = LinearLayout.VERTICAL
++                root.setPadding(0, 0, 0, AndroidUtilities.dp(16f))
++
++                val selectedBackground = Theme.createRoundRectDrawable(
++                    AndroidUtilities.dp(10f),
++                    Theme.multAlpha(Theme.getColor(Theme.key_glass_tabSelected, provider), 0.13f)
++                )
+ 
+-            fun addSection(title: String, animations: List<GlassTabView.TabAnimation>) {
+-                if (animations.isEmpty()) {
+-                    return
+-                }
+-                val header = TextView(context)
+-                header.text = title
+-                header.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
+-                header.typeface = AndroidUtilities.bold()
+-                header.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, provider))
+-                root.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 20, 14, 20, 4))
+-                val columns = 4
+-                var row: LinearLayout? = null
+-                for (animation in animations) {
+-                    if (row == null || row.childCount == columns) {
+-                        row = LinearLayout(context)
+-                        row.orientation = LinearLayout.HORIZONTAL
+-                        root.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++                fun addSection(title: String, animations: List<GlassTabView.TabAnimation>) {
++                    if (animations.isEmpty()) return
++                    val header = TextView(context)
++                    header.text = title
++                    header.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++                    header.typeface = AndroidUtilities.bold()
++                    header.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, provider))
++                    root.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.START, 20, 12, 20, 4))
++                    val columns = 4
++                    var row: LinearLayout? = null
++                    for (animation in animations) {
++                        if (row == null || row.childCount == columns) {
++                            row = LinearLayout(context)
++                            row.orientation = LinearLayout.HORIZONTAL
++                            root.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++                        }
++                        val picked = currentEmojiId == 0L && animation.name == currentIcon
++                        val cell = LinearLayout(context)
++                        cell.orientation = LinearLayout.VERTICAL
++                        cell.gravity = Gravity.CENTER
++                        cell.setPadding(AndroidUtilities.dp(4f), AndroidUtilities.dp(8f), AndroidUtilities.dp(4f), AndroidUtilities.dp(8f))
++                        if (picked) {
++                            cell.background = selectedBackground
++                        }
++                        val preview = RLottieImageView(context)
++                        bindAnimationPreview(preview, animation, picked)
++                        cell.addView(preview, LinearLayout.LayoutParams(AndroidUtilities.dp(30f), AndroidUtilities.dp(30f)))
++                        val name = TextView(context)
++                        name.text = iconLabel(animation)
++                        name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
++                        name.setGravity(Gravity.CENTER)
++                        name.setSingleLine(true)
++                        name.setTextColor(Theme.getColor(
++                            if (picked) Theme.key_glass_tabSelectedText else Theme.key_windowBackgroundWhiteGrayText2, provider
++                        ))
++                        cell.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
++                        cell.setOnClickListener {
++                            dismiss()
++                            onPickIcon(animation.name)
++                        }
++                        row.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                     }
+-                    val picked = animation.name == current
+-                    val cell = LinearLayout(context)
+-                    cell.orientation = LinearLayout.VERTICAL
+-                    cell.gravity = Gravity.CENTER
+-                    cell.setPadding(AndroidUtilities.dp(4f), AndroidUtilities.dp(8f), AndroidUtilities.dp(4f), AndroidUtilities.dp(8f))
+-                    if (picked) {
+-                        cell.background = selectedBackground
++                    while (row != null && row.childCount < columns) {
++                        row.addView(View(context), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
++                    }
++                }
++
++                val all = GlassTabView.TabAnimation.values().toList()
++                addSection(lc("Animated"), all.filter { it.iconStatic == -1 })
++                addSection(lc("Icons"), all.filter { it.iconStatic != -1 })
++                iconsScroll.addView(root, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++                pages.addView(iconsScroll, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++            }
++
++            val emojiPicker = object : SelectAnimatedEmojiDialog(
++                this@TeleTabsActivity,
++                context,
++                false,
++                null,
++                SelectAnimatedEmojiDialog.TYPE_AVATAR_CONSTRUCTOR,
++                false,
++                provider,
++                0,
++                Theme.getColor(Theme.key_glass_tabSelected, provider)
++            ) {
++                private var shown = false
++
++                override fun getCacheType(): Int = AnimatedEmojiDrawable.CACHE_TYPE_KEYBOARD
++
++                override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
++                    super.onLayout(changed, left, top, right, bottom)
++                    if (!shown && visibility == View.VISIBLE) {
++                        shown = true
++                        onShow(null)
+                     }
+-                    val preview = RLottieImageView(context)
+-                    bindAnimationPreview(preview, animation, picked)
+-                    cell.addView(preview, LinearLayout.LayoutParams(AndroidUtilities.dp(30f), AndroidUtilities.dp(30f)))
+-                    val name = TextView(context)
+-                    name.text = iconLabel(animation)
+-                    name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11f)
+-                    name.setGravity(Gravity.CENTER)
+-                    name.setSingleLine(true)
+-                    name.setTextColor(Theme.getColor(
+-                        if (picked) Theme.key_glass_tabSelectedText else Theme.key_windowBackgroundWhiteGrayText2, provider
+-                    ))
+-                    cell.addView(name, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+-                    cell.setOnClickListener {
++                }
++
++                override fun onEmojiSelected(
++                    emojiView: View?,
++                    documentId: Long?,
++                    document: TLRPC.Document?,
++                    gift: TL_stars.TL_starGiftUnique?,
++                    until: Int?
++                ) {
++                    val id = document?.id ?: documentId ?: 0L
++                    if (id != 0L) {
+                         dismiss()
+-                        onPick(animation.name)
++                        onPickEmoji(id)
+                     }
+-                    row.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                 }
+-                // stretch the trailing cells so the last row lines up with the grid
+-                while (row != null && row.childCount < columns) {
+-                    row.addView(View(context), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
++            }
++            emojiPicker.setLongPressEnabled(false)
++            emojiPicker.setAnimationsEnabled(true)
++            emojiPicker.setSelected(if (currentEmojiId == 0L) null else currentEmojiId)
++            pages.addView(emojiPicker, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat(), Gravity.FILL, 8f, 0f, 8f, 8f))
++
++            if (showStockIcons && iconsScroll != null) {
++                val tabsRow = LinearLayout(context)
++                tabsRow.orientation = LinearLayout.HORIZONTAL
++                tabsRow.setPadding(AndroidUtilities.dp(3f), AndroidUtilities.dp(3f), AndroidUtilities.dp(3f), AndroidUtilities.dp(3f))
++                tabsRow.background = Theme.createRoundRectDrawable(
++                    AndroidUtilities.dp(12f),
++                    Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider), 0.06f)
++                )
++
++                val activeBg = Theme.createRoundRectDrawable(
++                    AndroidUtilities.dp(9f),
++                    Theme.getColor(Theme.key_windowBackgroundWhite, provider)
++                )
++                val activeColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, provider)
++                val inactiveColor = Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, provider)
++
++                fun makeTabButton(label: String): TextView = TextView(context).apply {
++                    text = label
++                    setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++                    typeface = AndroidUtilities.bold()
++                    gravity = Gravity.CENTER
++                    setPadding(0, AndroidUtilities.dp(7f), 0, AndroidUtilities.dp(7f))
++                }
++
++                val iconsTabBtn = makeTabButton(lc("Icons"))
++                val emojiTabBtn = makeTabButton(lc("Emoji"))
++                tabsRow.addView(iconsTabBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
++                tabsRow.addView(emojiTabBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
++                container.addView(tabsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16f, 0f, 16f, 8f))
++
++                fun selectPage(showEmoji: Boolean) {
++                    iconsScroll.visibility = if (showEmoji) View.GONE else View.VISIBLE
++                    emojiPicker.visibility = if (showEmoji) View.VISIBLE else View.GONE
++                    iconsTabBtn.background = if (showEmoji) null else activeBg
++                    emojiTabBtn.background = if (showEmoji) activeBg else null
++                    iconsTabBtn.setTextColor(if (showEmoji) inactiveColor else activeColor)
++                    emojiTabBtn.setTextColor(if (showEmoji) activeColor else inactiveColor)
++                    if (showEmoji) {
++                        emojiPicker.requestLayout()
++                    }
+                 }
++
++                iconsTabBtn.setOnClickListener { selectPage(false) }
++                emojiTabBtn.setOnClickListener { selectPage(true) }
++                selectPage(false)
+             }
+ 
+-            val all = GlassTabView.TabAnimation.values().toList()
+-            addSection(lc("Animated"), all.filter { it.iconStatic == -1 })
+-            addSection(lc("Icons"), all.filter { it.iconStatic != -1 })
+-            val maxHeight = (AndroidUtilities.displaySize.y * 0.72f).toInt()
+-            setCustomView(BoundedScrollView(context, maxHeight).also { scroll ->
+-                scroll.addView(root, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++            container.addView(pages, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 0, 1f))
++            setCustomView(FixedHeightFrame(context, sheetHeight).also { frame ->
++                frame.addView(container, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
+             })
+         }
+-
+     }
+ 
+-
+-    /** A scroll view that never grows past the height of the screen, so its content scrolls. */
+-    private class BoundedScrollView(context: Context, private val maxHeight: Int) : ScrollView(context) {
++    private class FixedHeightFrame(context: Context, private val fixedHeight: Int) : FrameLayout(context) {
+         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+-            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST))
++            super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(fixedHeight, MeasureSpec.EXACTLY))
+         }
+     }
+ 
