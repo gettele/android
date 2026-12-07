@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Mon, 7 Dec 2026 11:45:29 +0300
+Subject: [PATCH] feat: docked media trimmed video size and viewer caption
+ input
+
+---
+ .../src/main/java/tele/helpers/DockedMedia.kt | 86 ++++++++++++++++++-
+ .../src/main/java/tele/ui/TeleDockedStrip.kt  |  6 +-
+ 2 files changed, 89 insertions(+), 3 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+index ba3d5645a0..5d3eba066a 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+@@ -137,6 +137,67 @@ object DockedMedia {
+     fun messageCount(fragment: ChatActivity): Int =
+         if (!enabled()) 0 else tray(keyOf(fragment))?.items?.size ?: 0
+ 
++    /** A local message still uploading can take a new caption in the chat field, like desktop 0386. */
++    @JvmStatic
++    fun canEditUploadingCaption(message: MessageObject?): Boolean =
++        enabled() && message != null && message.isSending() && !message.isMediaEmpty() && message.canEditMedia()
++
++    /** A video cut in the editor goes out re-encoded, so its byte size is only an estimate. */
++    private fun trimmed(info: VideoEditedInfo?): Boolean {
++        if (info == null) return false
++        if (info.startTime > 0 || info.start > 0f) return true
++        if (info.end > 0f && info.end < 1f) return true
++        if (info.originalDuration > 0 && info.estimatedDuration > 0 &&
++            info.estimatedDuration < info.originalDuration
++        ) {
++            return true
++        }
++        // the stored edit keeps endTime but not end/estimatedDuration; the photo viewer writes microseconds
++        return info.endTime > 0 && info.originalDuration > 0 &&
++            info.end < 1f && info.endTime < info.originalDuration * 1000
++    }
++
++    /** The trimmed size of a cut video; 0 when the video keeps the bytes it was added with. */
++    @JvmStatic
++    fun estimatedSize(item: Item): Long {
++        val info = item.videoInfo ?: return 0L
++        if (!item.isVideo || !trimmed(info)) return 0L
++        // the editor writes 1 as a placeholder while it has no real estimate
++        if (info.estimatedSize > 1) return info.estimatedSize
++        val total = info.originalDuration
++        if (item.size <= 0 || total <= 0) return 0L
++        val micros = total * 1000
++        val start = info.startTime.coerceIn(0L, micros)
++        val end = if (info.endTime > 0) info.endTime.coerceIn(0L, micros) else micros
++        if (end <= start) return 0L
++        return item.size * (end - start) / micros
++    }
++
++    /** The size the tray shows for one item, with `~` when it is the estimate of a trimmed video. */
++    @JvmStatic
++    fun sizeText(item: Item): String {
++        val estimated = estimatedSize(item)
++        return if (estimated > 0) "~" + AndroidUtilities.formatFileSize(estimated) else AndroidUtilities.formatFileSize(item.size)
++    }
++
++    /** The total size of the tray as its header shows it, `~` while the total holds an estimate. */
++    @JvmStatic
++    fun totalSizeText(tray: Tray): String {
++        var total = 0L
++        var estimated = false
++        for (item in tray.items) {
++            val trimmedSize = estimatedSize(item)
++            if (trimmedSize > 0) {
++                total += trimmedSize
++                estimated = true
++            } else {
++                total += item.size
++            }
++        }
++        if (total <= 0) return ""
++        return (if (estimated) "~" else "") + AndroidUtilities.formatFileSize(total)
++    }
++
+     @JvmStatic
+     fun appendEntries(fragment: ChatActivity, entries: List<MediaController.PhotoEntry>, asFile: Boolean, caption: CharSequence?): Boolean =
+         appendShared(fragment, entries, emptyList(), null, asFile, caption)
+@@ -623,6 +684,12 @@ object DockedMedia {
+             selected[ids[i]] = entry
+             order.add(ids[i])
+         }
++        // the tray has one caption, the text of the field; the viewer shows and edits that same text
++        val initialCaption = fragment.chatActivityEnterView?.messageEditText?.text?.toString().orEmpty()
++        var sharedCaption = initialCaption
++        if (sharedCaption.isNotEmpty()) {
++            entries.forEach { it.caption = sharedCaption }
++        }
+         var applied = false
+         fun apply() {
+             if (applied) return
+@@ -641,6 +708,10 @@ object DockedMedia {
+             }
+             current.items.clear()
+             current.items.addAll(result)
++            // a caption typed right before closing the viewer has not been applied by its debounce yet
++            val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString()
++            if (live != null) sharedCaption = live
++            if (sharedCaption != initialCaption) fragment.chatActivityEnterView?.setFieldText(sharedCaption)
+             changed(key)
+         }
+         val provider = object : org.telegram.ui.PhotoViewer.EmptyPhotoViewerProvider() {
+@@ -662,9 +733,16 @@ object DockedMedia {
+             override fun getSelectedPhotos(): HashMap<Any, Any> = selected
+             override fun getSelectedPhotosOrder(): ArrayList<Any> = order
+             override fun canEdit(index: Int): Boolean = true
+-            override fun allowCaption(): Boolean = false
++
++            // the caption bar of the viewer, with the emoji button and the send/done of the action bar
++            override fun allowCaption(): Boolean = true
+             override fun getDialogId(): Long = key.dialogId
+ 
++            override fun onApplyCaption(caption: CharSequence) {
++                sharedCaption = caption.toString()
++                entries.forEach { it.caption = sharedCaption }
++            }
++
+             // the send button of the viewer sends the tray, like the one of the picker sends the selection
+             override fun sendButtonPressed(index: Int, videoEditedInfo: VideoEditedInfo?, notify: Boolean, scheduleDate: Int, scheduleRepeatPeriod: Int, forceDocument: Boolean) {
+                 if (selected.isEmpty() && index in ids.indices) {
+@@ -682,6 +760,12 @@ object DockedMedia {
+                 }
+             }
+ 
++            // the close animation starts while the caption bar is still there, before its debounce may have applied
++            override fun onPreClose() {
++                val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString()
++                if (live != null) sharedCaption = live
++            }
++
+             override fun willHidePhotoViewer() = apply()
+             override fun onClose() = apply()
+         }
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleDockedStrip.kt b/TMessagesProj/src/main/java/tele/ui/TeleDockedStrip.kt
+index 32533eab59..ca5333e246 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleDockedStrip.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleDockedStrip.kt
+@@ -261,7 +261,9 @@ class TeleDockedStrip(
+         }
+         val available = has && DockedGridLayout.gridAvailable(items, group)
+         gridToggle.visibility = if (available) VISIBLE else GONE
+-        countLabel.text = TeleLowercase.lc(LocaleController.formatPluralString("Files", items.size))
++        val total = if (tray != null) DockedMedia.totalSizeText(tray) else ""
++        val count = TeleLowercase.lc(LocaleController.formatPluralString("Files", items.size))
++        countLabel.text = if (total.isEmpty()) count else "$count · $total"
+         (countLabel.layoutParams as FrameLayout.LayoutParams).let {
+             it.rightMargin = AndroidUtilities.dp(if (available) 88f else 48f)
+             countLabel.layoutParams = it
+@@ -606,7 +608,7 @@ class TeleDockedStrip(
+                 label.maxLines = 2
+                 label.background = Theme.createRoundRectDrawable(AndroidUtilities.dp(8f), 0xAA000000.toInt())
+                 label.setPadding(AndroidUtilities.dp(2f), 0, AndroidUtilities.dp(2f), 0)
+-                label.text = (if (type.isEmpty()) "FILE" else type.uppercase()) + "\n" + AndroidUtilities.formatFileSize(item.size)
++                label.text = (if (type.isEmpty()) "FILE" else type.uppercase()) + "\n" + DockedMedia.sizeText(item)
+                 label.ellipsize = android.text.TextUtils.TruncateAt.END
+                 addView(label, FrameLayout.LayoutParams(boxWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.LEFT or Gravity.BOTTOM))
+             } else if (document != null) {

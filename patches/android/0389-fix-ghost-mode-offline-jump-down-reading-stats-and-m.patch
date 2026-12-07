@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Mon, 7 Dec 2026 11:45:30 +0300
+Subject: [PATCH] fix: ghost mode offline, jump-down, reading stats and
+ min-peer profiles
+
+---
+ .../org/telegram/messenger/FeedReports.java   |  2 +
+ .../messenger/LocationController.java         |  4 +-
+ .../messenger/MessagesController.java         | 99 +++++++++++++++++--
+ .../messenger/SendMessagesHelper.java         | 12 ++-
+ .../java/org/telegram/ui/ChatActivity.java    |  4 +-
+ .../java/org/telegram/ui/NewsActivity.java    | 31 +++++-
+ .../main/java/tele/helpers/GhostOffline.kt    | 21 ++++
+ 7 files changed, 157 insertions(+), 16 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/GhostOffline.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FeedReports.java b/TMessagesProj/src/main/java/org/telegram/messenger/FeedReports.java
+index 59950eb265..61b3c48798 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FeedReports.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FeedReports.java
+@@ -136,6 +136,7 @@ public final class FeedReports {
+ 
+         @Override public void add(FeedTelemetry.Metric metric) {
+             if (tele.TeleConfig.NO_READ_METRICS.getValue()) return;
++            if (tele.helpers.PrivacyRules.ghostRead(account, metric.dialogId)) return;
+             metric.eventTime = now(account);
+             if (pending.isEmpty()) AndroidUtilities.runOnUIThread(flush, 1000);
+             pending.add(metric);
+@@ -153,6 +154,7 @@ public final class FeedReports {
+                 pending.clear();
+                 return;
+             }
++            pending.removeIf(m -> tele.helpers.PrivacyRules.ghostRead(account, m.dialogId));
+             AndroidUtilities.cancelRunOnUIThread(flush);
+             int now = (int) (SystemClock.elapsedRealtime() / 1000);
+             cancel(inFlight.due(now));
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/LocationController.java b/TMessagesProj/src/main/java/org/telegram/messenger/LocationController.java
+index ee70cd0c66..b750d8b309 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/LocationController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/LocationController.java
+@@ -945,7 +945,8 @@ public class LocationController extends BaseController implements NotificationCe
+             return;
+         }
+         lastReadLocationTime.put(dialogId, currentDate);
+-        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId)) {
++        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId) || tele.helpers.PrivacyRules.ghostRead(currentAccount, dialogId)) {
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+             return;
+         }
+         TLObject request;
+@@ -969,6 +970,7 @@ public class LocationController extends BaseController implements NotificationCe
+                 getMessagesController().processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+             }
+         });
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+     }
+ 
+     public static int getLocationsCount() {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 1cff813322..eed327d470 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -305,11 +305,13 @@ public class MessagesController extends BaseController implements NotificationCe
+     public VoIPDebugToSend voipDebug;
+     private final LongSparseArray<TLRPC.PeerSettings> userPeerSettings = new LongSparseArray<>();
+     private HashSet<Long> loadingFullUsers = new HashSet<>();
++    private HashSet<Long> resolvedMinFullUsers = new HashSet<>();
+     private LongSparseLongArray loadedFullUsers = new LongSparseLongArray();
+     // bot id -> the highest user.bot_info_version its full info was loaded or requested for
+     private final ConcurrentHashMap<Long, Integer> botInfoVersions = new ConcurrentHashMap<>();
+     private final int botInfoRefreshGuid = ConnectionsManager.generateClassGuid();
+     private HashSet<Long> loadingFullChats = new HashSet<>();
++    private HashSet<Long> resolvedMinFullChats = new HashSet<>();
+     private HashSet<Long> loadingGroupCalls = new HashSet<>();
+     private HashSet<Long> loadingFullParticipants = new HashSet<>();
+     private HashSet<Long> loadedFullParticipants = new HashSet<>();
+@@ -4548,10 +4550,12 @@ public class MessagesController extends BaseController implements NotificationCe
+             sendingTypings[a].clear();
+         }
+         loadingFullUsers.clear();
++        resolvedMinFullUsers.clear();
+         loadedFullUsers.clear();
+         botInfoVersions.clear();
+         reloadingMessages.clear();
+         loadingFullChats.clear();
++        resolvedMinFullChats.clear();
+         loadingFullParticipants.clear();
+         loadedFullParticipants.clear();
+         loadedFullChats.clear();
+@@ -5720,8 +5724,24 @@ public class MessagesController extends BaseController implements NotificationCe
+                 });
+             } else {
+                 AndroidUtilities.runOnUIThread(() -> {
+-                    checkChannelError(error.text, chatId);
+                     loadingFullChats.remove(chatId);
++                    if (chat != null && chat.min && !TextUtils.isEmpty(chat.username) && resolvedMinFullChats.add(chat.id)) {
++                        // a channel seen only as a min peer: resolve it by its username and load the full profile
++                        getUserNameResolver().resolve(chat.username, resolvedId -> {
++                            if (resolvedId == null || resolvedId == Long.MAX_VALUE) {
++                                checkChannelError(error.text, chatId);
++                                return;
++                            }
++                            TLRPC.Chat fresh = getChat(chat.id);
++                            if (fresh != null) {
++                                loadFullChat(chat.id, classGuid, true);
++                            } else {
++                                checkChannelError(error.text, chatId);
++                            }
++                        });
++                    } else {
++                        checkChannelError(error.text, chatId);
++                    }
+                 });
+             }
+         });
+@@ -5829,7 +5849,21 @@ public class MessagesController extends BaseController implements NotificationCe
+                     }
+                 });
+             } else {
+-                AndroidUtilities.runOnUIThread(() -> loadingFullUsers.remove(user.id));
++                AndroidUtilities.runOnUIThread(() -> {
++                    loadingFullUsers.remove(user.id);
++                    if (user.min && !TextUtils.isEmpty(user.username) && resolvedMinFullUsers.add(user.id)) {
++                        // a user seen only as a min peer: resolve it by its username and load the full profile
++                        getUserNameResolver().resolve(user.username, resolvedId -> {
++                            if (resolvedId == null || resolvedId == Long.MAX_VALUE) {
++                                return;
++                            }
++                            TLRPC.User fresh = getUser(user.id);
++                            if (fresh != null) {
++                                loadFullUser(fresh, classGuid, true, whenReceivedFullUser);
++                            }
++                        });
++                    }
++                });
+             }
+         });
+         getConnectionsManager().bindRequestToGuid(reqId, classGuid);
+@@ -10042,6 +10076,23 @@ public class MessagesController extends BaseController implements NotificationCe
+         }
+     }
+ 
++    /** A min peer is mentioned by this message: as its sender, its forward's original sender or its saved-from peer. */
++    private static boolean messageMentionsPeer(TLRPC.Message msg, long peerDialogId) {
++        if (msg == null) return false;
++        if (DialogObject.getPeerDialogId(msg.from_id) == peerDialogId) return true;
++        if (DialogObject.getPeerDialogId(msg.saved_peer_id) == peerDialogId) return true;
++        if (msg.fwd_from != null) {
++            if (DialogObject.getPeerDialogId(msg.fwd_from.from_id) == peerDialogId) return true;
++            if (DialogObject.getPeerDialogId(msg.fwd_from.saved_from_peer) == peerDialogId) return true;
++            if (DialogObject.getPeerDialogId(msg.fwd_from.saved_from_id) == peerDialogId) return true;
++        }
++        if (msg.reply_to != null && msg.reply_to.reply_from != null) {
++            if (DialogObject.getPeerDialogId(msg.reply_to.reply_from.from_id) == peerDialogId) return true;
++            if (DialogObject.getPeerDialogId(msg.reply_to.reply_from.saved_from_peer) == peerDialogId) return true;
++        }
++        return false;
++    }
++
+     public static void extendUserChatFromMessage(long dialogId, TLObject userOrChat, ArrayList<TLRPC.Message> messages) {
+         if (userOrChat instanceof TLRPC.User) {
+             final TLRPC.User user = (TLRPC.User) userOrChat;
+@@ -10053,7 +10104,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             if (messages == null) return;
+             for (int i = 0; i < messages.size(); ++i) {
+                 final TLRPC.Message msg = messages.get(i);
+-                if (DialogObject.getPeerDialogId(msg.from_id) == user.id) {
++                if (messageMentionsPeer(msg, user.id)) {
+                     user.fromMessageDialogId = dialogId;
+                     user.fromMessageId = msg.id;
+                     break;
+@@ -10069,7 +10120,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             if (messages == null) return;
+             for (int i = 0; i < messages.size(); ++i) {
+                 final TLRPC.Message msg = messages.get(i);
+-                if (DialogObject.getPeerDialogId(msg.from_id) == -chat.id) {
++                if (messageMentionsPeer(msg, -chat.id)) {
+                     chat.fromMessageDialogId = dialogId;
+                     chat.fromMessageId = msg.id;
+                     break;
+@@ -10078,6 +10129,25 @@ public class MessagesController extends BaseController implements NotificationCe
+         }
+     }
+ 
++    /** Gives the min users and channels of a mixed list a message context, each from the post that mentions it. */
++    public static void extendPeersFromMessages(ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats, ArrayList<TLRPC.Message> messages) {
++        if (messages == null || messages.isEmpty()) return;
++        final ArrayList<TLRPC.Message> one = new ArrayList<>(1);
++        for (int i = 0; i < messages.size(); i++) {
++            final TLRPC.Message msg = messages.get(i);
++            if (msg == null) continue;
++            long dialogId = msg.dialog_id;
++            if (dialogId == 0) {
++                dialogId = DialogObject.getPeerDialogId(msg.peer_id);
++            }
++            if (dialogId == 0) continue;
++            one.clear();
++            one.add(msg);
++            extendUsersFromMessage(dialogId, users, one);
++            extendChatsFromMessage(dialogId, chats, one);
++        }
++    }
++
+     public String getFirstWelcomeMessageText(long dialogId) {
+         ArrayList<MessageObject> messageObjects = welcomeMessages.get(dialogId);
+         if (messageObjects != null && !messageObjects.isEmpty()) {
+@@ -12675,7 +12745,8 @@ public class MessagesController extends BaseController implements NotificationCe
+         getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
+         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
+         tele.helpers.TeleMentions.onContentRead(currentAccount, dialogId, arrayList);
+-        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId)) {
++        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId) || tele.helpers.PrivacyRules.ghostRead(currentAccount, dialogId)) {
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         } else if (messageObject.getId() < 0) {
+             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
+         } else {
+@@ -12699,12 +12770,14 @@ public class MessagesController extends BaseController implements NotificationCe
+                     }
+                 });
+             }
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         }
+     }
+ 
+     public void markMentionMessageAsRead(int mid, long channelId, long did) {
+         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
+-        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, -channelId)) {
++        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, -channelId) || tele.helpers.PrivacyRules.ghostRead(currentAccount, -channelId)) {
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         } else if (channelId != 0) {
+             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+             req.channel = getInputChannel(channelId);
+@@ -12715,6 +12788,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             getConnectionsManager().sendRequest(req, (response, error) -> {
+ 
+             });
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         } else {
+             TLRPC.TL_messages_readMessageContents req = new TLRPC.TL_messages_readMessageContents();
+             req.id.add(mid);
+@@ -12724,6 +12798,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                     processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+                 }
+             });
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         }
+     }
+ 
+@@ -12784,7 +12859,8 @@ public class MessagesController extends BaseController implements NotificationCe
+         if (createDeleteTask) {
+             getMessagesStorage().createTaskForMid(dialogId, mid, time, time, ttl, false);
+         }
+-        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId)) {
++        if (tele.helpers.PrivacyRules.ghostContentsRead(currentAccount, dialogId) || tele.helpers.PrivacyRules.ghostRead(currentAccount, dialogId)) {
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         } else if (inputChannel != null) {
+             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
+             req.channel = inputChannel;
+@@ -12794,6 +12870,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                     getMessagesStorage().removePendingTask(newTaskId);
+                 }
+             });
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         } else {
+             TLRPC.TL_messages_readMessageContents req = new TLRPC.TL_messages_readMessageContents();
+             req.id.add(mid);
+@@ -12806,6 +12883,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                     getMessagesStorage().removePendingTask(newTaskId);
+                 }
+             });
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         }
+     }
+ 
+@@ -12823,6 +12901,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         ArrayList<Long> randomIds = new ArrayList<>();
+         randomIds.add(randomId);
+         getSecretChatHelper().sendMessagesReadMessage(chat, randomIds, null);
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+         if (ttl > 0) {
+             int time = getConnectionsManager().getCurrentTime();
+             getMessagesStorage().createTaskForSecretChat(chat.id, time, time, 0, randomIds);
+@@ -12831,6 +12910,7 @@ public class MessagesController extends BaseController implements NotificationCe
+ 
+     private void completeReadTask(ReadTask task) {
+         if (tele.helpers.PrivacyRules.ghostRead(currentAccount, task.dialogId)) {
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+             return;
+         }
+         if (task.replyId != 0 && task.monoForumPeerId == 0) {
+@@ -12883,6 +12963,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                 });
+             }
+         }
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+     }
+ 
+     private void checkReadTasks() {
+@@ -12946,6 +13027,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             req.flags |= 1;
+         }
+         getConnectionsManager().sendRequest(req, null);
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+     }
+ 
+     public void markDialogAsRead(long dialogId, int maxPositiveId, int maxNegativeId, int maxDate, boolean popup, long threadId, int countDiff, boolean readNow, int scheduledCount) {
+@@ -13825,6 +13907,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                 return;
+             }
+             processUpdates((TLRPC.Updates) response, false);
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+         });
+     }
+ 
+@@ -20015,6 +20098,7 @@ public class MessagesController extends BaseController implements NotificationCe
+         getConnectionsManager().sendRequest(req, (response, error) -> {
+ 
+         });
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+         NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_REACTIONS_READ);
+     }
+ 
+@@ -20044,6 +20128,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             }
+         }
+         getConnectionsManager().sendRequest(req, (response, error) -> {});
++        tele.helpers.GhostOffline.afterActivity(currentAccount);
+         NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.updateInterfaces, UPDATE_MASK_REACTIONS_READ);
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+index a4ead59d27..2e9b771aef 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
+@@ -2848,6 +2848,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                     final boolean scheduledOnline = scheduleDate == 0x7FFFFFFE;
+                     final Runnable send = () -> {
+                         getConnectionsManager().sendRequest(req, (response, error) -> {
++                            if (error == null && tele.helpers.GhostOffline.hideOnline()) {
++                                tele.helpers.GhostOffline.afterActivity(currentAccount);
++                            }
+                             if (tele.helpers.ForwardSplit.onResult(currentAccount, peer, req, error)) return;
+                             if (error == null) {
+                                 SparseLongArray newMessagesByIds = new SparseLongArray();
+@@ -4014,6 +4017,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+                 voteSendTime.put(messageObject.getPollId(), 0L);
+                 getMessagesController().processUpdates((TLRPC.Updates) response, false);
+                 voteSendTime.put(messageObject.getPollId(), SystemClock.elapsedRealtime());
++                tele.helpers.GhostOffline.afterActivity(currentAccount);
+             }
+             AndroidUtilities.runOnUIThread(() -> {
+                 waitingForVote.remove(key);
+@@ -4508,6 +4512,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         getConnectionsManager().sendRequest(request, (response, error) -> {
+             if (error == null) {
+                 getMessagesController().processUpdates((TLRPC.Updates) response, false);
++                tele.helpers.GhostOffline.afterActivity(currentAccount);
+             }
+             if (newTaskId != 0) {
+                 getMessagesStorage().removePendingTask(newTaskId);
+@@ -7879,6 +7884,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         }
+ 
+         getConnectionsManager().sendRequest(request, (response, error) -> {
++            if (error == null && tele.helpers.GhostOffline.hideOnline()) {
++                tele.helpers.GhostOffline.afterActivity(currentAccount);
++            }
+             if (error != null && FileRefController.isFileRefError(error.text)) {
+                 final int fileRefIndex = FileRefController.getFileRefErrorIndex(error.text);
+                 if (parentObjects != null) {
+@@ -8276,9 +8284,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         }
+ 
+         newMsgObj.reqId = getConnectionsManager().sendRequest(req, (response, error) -> {
+-            if (error == null && scheduled && tele.helpers.PrivacyRules.ghostSendPending(currentAccount) && tele.TeleConfig.GHOST_ONLINE.getValue()) {
++            if (error == null && tele.helpers.GhostOffline.hideOnline()) {
+                 // the server may have marked the sender online, so the status is cleared again
+-                tele.helpers.PrivacyRules.goOffline(currentAccount);
++                tele.helpers.GhostOffline.afterActivity(currentAccount);
+             }
+             if (error != null && (req instanceof TLRPC.TL_messages_sendMedia || req instanceof TL_ephemeral.TL_sendMessage || req instanceof TLRPC.TL_messages_editMessage || req instanceof TLRPC.TL_messages_addPollAnswer) && FileRefController.isFileRefError(error.text)) {
+                 if (FileRefController.isFileRefErrorCover(error.text)) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index 3868321084..12399ffc33 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -11702,7 +11702,7 @@ public class ChatActivity extends BaseFragment implements
+         final Runnable inCaseLoading = () -> {
+             sideControlsButtonsLayout.setButtonLoading(ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN, true, true);
+         };
+-        if (createUnreadMessageAfterId != 0) {
++        if (createUnreadMessageAfterId != 0 && !tele.helpers.PrivacyRules.ghostRead(currentAccount, dialog_id)) {
+             scrollToMessageId(createUnreadMessageAfterId, 0, false, returnToLoadIndex, true, 0, null, inCaseLoading);
+         } else if (returnToMessageId > 0) {
+             scrollToMessageId(returnToMessageId, 0, true, returnToLoadIndex, true, 0, null, inCaseLoading);
+@@ -15358,6 +15358,7 @@ public class ChatActivity extends BaseFragment implements
+             req.peer = getMessagesController().getInputPeer(dialog_id);
+             req.shortcut_id = reply.id;
+             getConnectionsManager().sendRequest(req, null);
++            tele.helpers.GhostOffline.afterActivity(currentAccount);
+             if (chatActivityEnterView != null) {
+                 chatActivityEnterView.setFieldText(null);
+             }
+@@ -37410,6 +37411,7 @@ public class ChatActivity extends BaseFragment implements
+                             if (error == null) {
+                                 TLRPC.Updates updates = (TLRPC.Updates) response;
+                                 getMessagesController().processUpdates(updates, false);
++                                tele.helpers.GhostOffline.afterActivity(currentAccount);
+                                 AndroidUtilities.runOnUIThread(() -> NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messagesDeleted, req.id, getUserConfig().getClientUserId() == dialog_id ? 0 : -dialog_id, true, true));
+                             } else if (error.text != null) {
+                                 AndroidUtilities.runOnUIThread(() -> {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
+index f5973b543c..729b74d1cd 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
+@@ -1006,7 +1006,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             if (response instanceof TL_feed.ForYouFeed) {
+                 TL_feed.ForYouFeed feed = (TL_feed.ForYouFeed) response;
+                 Long recommendation = (feed.flags & 1) != 0 ? feed.recommendation_id : null;
+-                cachePeers(feed.users, feed.chats);
++                cachePeers(feed);
+                 count = feed.items.size();
+                 int rank = 0;
+                 for (TL_feed.FeedItem item : feed.items) {
+@@ -1025,7 +1025,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 }
+             } else if (response instanceof TL_feed.TL_feedMessages) {
+                 TL_feed.TL_feedMessages feed = (TL_feed.TL_feedMessages) response;
+-                cachePeers(feed.users, feed.chats);
++                cachePeers(feed);
+                 if (feed.read_max_position != null && isNewer(feed.read_max_position, state.readPosition)) state.readPosition = feed.read_max_position;
+                 count = feed.messages.size();
+                 boolean filterLocally = page == ADDED && state.filterId != 0 && state.clientFilter;
+@@ -1236,7 +1236,27 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         return false;
+     }
+ 
+-    private void cachePeers(ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats) {
++    private void cachePeers(TL_feed.ForYouFeed feed) {
++        ArrayList<TLRPC.Message> messages = new ArrayList<>();
++        if (feed.items != null) for (TL_feed.FeedItem item : feed.items) {
++            if (item instanceof TL_feed.TL_feedItemMessage) {
++                messages.add(((TL_feed.TL_feedItemMessage) item).message);
++            } else if (item instanceof TL_feed.TL_feedItemMessageGroup) {
++                ArrayList<TLRPC.Message> group = ((TL_feed.TL_feedItemMessageGroup) item).messages;
++                if (group != null) messages.addAll(group);
++            }
++        }
++        cachePeers(feed.users, feed.chats, messages);
++    }
++
++    private void cachePeers(TL_feed.TL_feedMessages feed) {
++        cachePeers(feed.users, feed.chats, feed.messages);
++    }
++
++    private void cachePeers(ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats, ArrayList<TLRPC.Message> messages) {
++        // The feed's users and channels may be min peers: the post that mentions each one is its
++        // context for users.getFullUser / channels.getFullChannel, so the real profile can load.
++        MessagesController.extendPeersFromMessages(users, chats, messages);
+         getMessagesController().putUsers(users, false);
+         getMessagesController().putChats(chats, false);
+         getMessagesStorage().putUsersAndChats(users, chats, true, true);
+@@ -3168,6 +3188,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             state.cacheLoading = false;
+             state.cacheLoaded = true;
+             if (cache != null) {
++                MessagesController.extendPeersFromMessages(cache.users, cache.chats, cache.messages);
+                 if (!cache.users.isEmpty()) getMessagesController().putUsers(cache.users, true);
+                 if (!cache.chats.isEmpty()) getMessagesController().putChats(cache.chats, true);
+                 if (state.items.isEmpty() && !cache.messages.isEmpty()) {
+@@ -3267,7 +3288,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             if (page == 0 && response instanceof TL_feed.ForYouFeed) {
+                 TL_feed.ForYouFeed feed = (TL_feed.ForYouFeed) response;
+                 Long recommendation = (feed.flags & 1) != 0 ? feed.recommendation_id : null;
+-                cachePeers(feed.users, feed.chats);
++                cachePeers(feed);
+                 int insertIndex = 0;
+                 int rank = 0;
+                 ArrayList<String> newKeys = new ArrayList<>();
+@@ -3318,7 +3339,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+                 }
+             } else if (page == 1 && response instanceof TL_feed.TL_feedMessages) {
+                 TL_feed.TL_feedMessages feed = (TL_feed.TL_feedMessages) response;
+-                cachePeers(feed.users, feed.chats);
++                cachePeers(feed);
+                 if (feed.read_max_position != null && isNewer(feed.read_max_position, state.readPosition)) {
+                     state.readPosition = feed.read_max_position;
+                 }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/GhostOffline.kt b/TMessagesProj/src/main/java/tele/helpers/GhostOffline.kt
+new file mode 100644
+index 0000000000..cc84825136
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/GhostOffline.kt
+@@ -0,0 +1,21 @@
++package tele.helpers
++
++import tele.TeleConfig
++
++/**
++ * Ghost mode with the online status hidden: Telegram keeps the account online for a while after
++ * any request, so reads and sends are followed by account.updateStatus(offline) right away.
++ */
++object GhostOffline {
++
++    /** The same switch Android's update timer uses: it never sends the online status while this is on. */
++    @JvmStatic
++    fun hideOnline(): Boolean = TeleConfig.GHOST_ONLINE.value
++
++    /** Tells Telegram the account is offline again; a no-op while the online status is not hidden. */
++    @JvmStatic
++    fun afterActivity(account: Int) {
++        if (!hideOnline()) return
++        PrivacyRules.goOffline(account)
++    }
++}

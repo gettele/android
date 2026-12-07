@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Mon, 7 Dec 2026 11:45:29 +0300
+Subject: [PATCH] fix: deleting one photo of an album marks only that photo
+
+---
+ .../telegram/ui/Cells/ChatMessageCell.java    | 82 ++++++++++++++++++-
+ .../main/java/tele/helpers/DeletedMessages.kt | 14 ++++
+ 2 files changed, 94 insertions(+), 2 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index 6b03095617..f79184d29c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -6312,7 +6312,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+     public MultiLayoutTypingAnimator botDraftTypingAnimator;
+ 
+     private void setMessageContent(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages, boolean bottomNear, boolean topNear, boolean firstInChat, boolean lastInChatList) {
+-        teleKeptDeleted = messageObject != null && tele.helpers.DeletedMessages.isKept(messageObject);
++        teleUpdateDeletedFlags(messageObject, groupedMessages);
+         teleBookmarked = messageObject != null && tele.helpers.Bookmarks.isBookmarked(messageObject, groupedMessages);
+         teleIgnoreMode = messageObject != null ? tele.helpers.PrivacyRules.messageMode(currentAccount, messageObject.getDialogId(), messageObject) : null;
+         if (messageObject != null && messageObject.tele_refreshReplyQuotePromotion()) {
+@@ -6471,6 +6471,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                 drawPinnedTop = pinnedTop && (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_TOP) != 0);
+                 drawPinnedBottom = pinnedBottom && (currentPosition == null || (currentPosition.flags & MessageObject.POSITION_FLAG_BOTTOM) != 0);
+             }
++            teleUpdateDeletedFlags(currentMessageObject, currentMessagesGroup);
+ 
+             boolean wasPlayingRound = isPlayingRound;
+             isPlayingRound = isRoundVideo && MediaController.getInstance().isPlayingMessage(currentMessageObject) && delegate != null && !delegate.keyboardIsOpened() && !delegate.isLandscape();
+@@ -12100,7 +12101,17 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         }
+     }
+     private boolean teleKeptDeleted;
++    private boolean teleKeptDeletedPart;
++    private TextPaint teleDeletedPartPaint;
+     private boolean teleBookmarked;
++
++    // a deleted part of an album is marked on that part only; the album is marked once every part is deleted
++    private void teleUpdateDeletedFlags(MessageObject messageObject, MessageObject.GroupedMessages groupedMessages) {
++        final boolean teleKept = messageObject != null && tele.helpers.DeletedMessages.isKept(messageObject);
++        teleKeptDeleted = teleKept && tele.helpers.DeletedMessages.isWholeDeleted(groupedMessages);
++        teleKeptDeletedPart = teleKept && !teleKeptDeleted;
++    }
++
+     private String teleIgnoreMode;
+ 
+ 
+@@ -18013,6 +18024,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         if (clipContent) {
+             canvas.restore();
+         }
++        teleDrawDeletedPartMarker(canvas);
+ 
+         if (replyNameLayout != null) {
+             float replyTextHeight = this.replyTextHeight;
+@@ -24838,7 +24850,66 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         );
+     }
+ 
++    private void teleDrawDeletedPartMarker(Canvas canvas) {
++        if (!teleKeptDeletedPart || !drawPhotoImage || currentMessageObject == null) {
++            return;
++        }
++        final boolean teleIcon = tele.helpers.DeletedMessages.iconMarker();
++        final boolean teleLabel = tele.helpers.DeletedMessages.textMarker();
++        if (!teleIcon && !teleLabel) {
++            return;
++        }
++        if (teleDeletedPartPaint == null) {
++            teleDeletedPartPaint = new TextPaint(Theme.chat_timePaint);
++            teleDeletedPartPaint.setTextAlign(Paint.Align.CENTER);
++        }
++        teleDeletedPartPaint.setTextSize(Theme.chat_timePaint.getTextSize());
++        teleDeletedPartPaint.setColor(getThemedColor(Theme.key_chat_mediaTimeText));
++        final String teleMarker = teleLabel ? tele.helpers.DeletedMessages.markerText().toString() : null;
++        final float left = photoImage.getImageX();
++        final float top = photoImage.getImageY();
++        final float right = photoImage.getImageX2();
++        final float bottom = photoImage.getImageY2();
++        final int contentHeight = dp(14);
++        final int padding = dp(4);
++        final int margin = dp(6);
++        final int contentWidth = teleLabel ? (int) Math.ceil(teleDeletedPartPaint.measureText(teleMarker)) : contentHeight;
++        final int badgeWidth = contentWidth + padding * 2;
++        final int badgeHeight = contentHeight + padding * 2;
++        if (right - left < badgeWidth + margin * 2 || bottom - top < badgeHeight + margin * 2) {
++            return;
++        }
++        AndroidUtilities.rectTmp.set(
++            right - margin - badgeWidth,
++            top + margin,
++            right - margin,
++            top + margin + badgeHeight
++        );
++        canvas.drawRoundRect(AndroidUtilities.rectTmp, badgeHeight / 2f, badgeHeight / 2f, getThemedPaint(Theme.key_paint_chatTimeBackground));
++        if (teleLabel) {
++            final Paint.FontMetricsInt teleMetrics = teleDeletedPartPaint.getFontMetricsInt();
++            canvas.drawText(
++                teleMarker,
++                AndroidUtilities.rectTmp.centerX(),
++                AndroidUtilities.rectTmp.centerY() - (teleMetrics.ascent + teleMetrics.descent) / 2f,
++                teleDeletedPartPaint
++            );
++        } else {
++            tele.helpers.DeletedMessages.drawTrashMarker(
++                canvas,
++                AndroidUtilities.rectTmp.right - padding,
++                AndroidUtilities.rectTmp.centerY(),
++                teleDeletedPartPaint.getColor(),
++                1f
++            );
++        }
++    }
++
+     protected boolean drawPhotoImage(Canvas canvas) {
++        int telePartFadeRestore = -1;
++        if (teleKeptDeletedPart && tele.helpers.DeletedMessages.fadeMarker() && photoImage.getImageWidth() > 0 && photoImage.getImageHeight() > 0) {
++            telePartFadeRestore = canvas.saveLayerAlpha(photoImage.getImageX(), photoImage.getImageY(), photoImage.getImageX2(), photoImage.getImageY2(), (int) (255 * 0.5f));
++        }
+         if (currentMessageObject != null && currentMessageObject.isLivePhoto()) {
+             final AnimatedFileDrawable animation = photoImage.getAnimation();
+             if (animation != null && animation.getDurationMs() > 0) {
+@@ -24854,11 +24925,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+                     photoImage.draw(canvas);
+                     photoImage.setAlpha(wasAlpha);
+                     photoImage.setForceNotMedia(false);
++                    if (telePartFadeRestore != -1) {
++                        canvas.restoreToCount(telePartFadeRestore);
++                    }
+                     return r;
+                 }
+             }
+         }
+-        return photoImage.draw(canvas);
++        final boolean result = photoImage.draw(canvas);
++        if (telePartFadeRestore != -1) {
++            canvas.restoreToCount(telePartFadeRestore);
++        }
++        return result;
+     }
+ 
+     public boolean areTags() {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DeletedMessages.kt b/TMessagesProj/src/main/java/tele/helpers/DeletedMessages.kt
+index a28197bf11..c0b1fca9a3 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/DeletedMessages.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/DeletedMessages.kt
+@@ -149,6 +149,20 @@ object DeletedMessages {
+         return TeleDatabaseHelper.hasDeletedMessage(messageObject.currentAccount, messageObject.getDialogId(), messageObject.getId())
+     }
+ 
++    /**
++     * Whether every part of an album is kept-deleted, so the album itself is what was deleted.
++     * A part deleted on its own is marked on that part only.
++     */
++    @JvmStatic
++    fun isWholeDeleted(group: MessageObject.GroupedMessages?): Boolean {
++        // documents in a group are separate rows with their own time, so each is marked on its own
++        if (group == null || group.messages.size <= 1 || group.isDocuments) return true
++        for (part in group.messages) {
++            if (part != null && !isKept(part)) return false
++        }
++        return true
++    }
++
+ 
+     @JvmStatic
+     fun filterInChat(account: Int, dialogId: Long, ids: ArrayList<Int>, userInitiated: Boolean, lookup: (Int) -> MessageObject?): ArrayList<Int>? {
