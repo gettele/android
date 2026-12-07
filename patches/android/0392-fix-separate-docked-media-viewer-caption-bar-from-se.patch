@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Mon, 7 Dec 2026 20:38:49 +0300
+Subject: [PATCH] fix: separate docked media viewer caption bar from send
+ button and drop beta label
+
+---
+ .../java/org/telegram/ui/PhotoViewer.java     | 15 +++++++++++++--
+ .../src/main/java/tele/helpers/DockedMedia.kt | 19 +++++++++++++++++--
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  2 +-
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  2 +-
+ .../main/java/tele/ui/settings/TeleSearch.kt  |  6 +++---
+ 5 files changed, 35 insertions(+), 9 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 18fff1d33f..0bf6587301 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -3114,6 +3114,11 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         }
+         default void moveCaptionAbove(boolean above) {}
+ 
++        /** The docked media tray: the caption is one shared field, shown apart from the bottom bar. */
++        default boolean isDockedMedia() {
++            return false;
++        }
++
+         default boolean isEditingMessage() {
+             return false;
+         }
+@@ -7049,6 +7054,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                 muteButton.setAlpha((1f - keyboardT) * (muteButton.getTag() != null ? 1 : 0));
+                 livePhotoButton.setAlpha((1f - keyboardT) * (livePhotoButton.getTag() != null ? 1 : 0));
+                 videoTimelineViewContainer.setAlpha((1f - keyboardT) * (videoTimelineViewContainer.getTag() != null ? 1 : 0));
++                if (placeProvider != null && placeProvider.isDockedMedia() && getTag() != null) {
++                    setTranslationY(lerp(-dp(56), 0, keyboardT));
++                }
+             }
+ 
+             @Override
+@@ -15734,10 +15742,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+     private final float[] topCaptionEditAlpha = new float[] { 1.0f };
+     private void showEditCaption(View view, boolean show, boolean animated, float[] alphaHolder) {
+         final float tr = dp(placeProvider != null && placeProvider.canMoveCaptionAbove() ? 175 : 58) * (view == topCaptionEdit ? -1.0f : 1.0f);
++        // the docked tray keeps its one caption as its own row above the tools bar, clear of the send button
++        final boolean docked = view == captionEdit && placeProvider != null && placeProvider.isDockedMedia();
++        final float shownTranslation = docked && !captionEdit.keyboardNotifier.keyboardVisible() ? -dp(56) : 0;
+         if (!animated) {
+             view.animate().setListener(null).cancel();
+             view.setVisibility(show ? View.VISIBLE : View.GONE);
+-            view.setTranslationY(show ? 0 : tr);
++            view.setTranslationY(show ? shownTranslation : tr);
+             view.setAlpha(pickerView.getAlpha() * (alphaHolder[0] = show ? 1.0f : 0.0f));
+         } else {
+             if (show && view.getTag() == null) {
+@@ -15747,7 +15758,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                     view.setTranslationY(tr);
+                 }
+                 view.animate()
+-                    .translationY(0)
++                    .translationY(shownTranslation)
+                     .setUpdateListener(v -> {
+                         view.setAlpha(pickerView.getAlpha() * (alphaHolder[0] = v.getAnimatedFraction()));
+                         if (view == captionEdit) {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+index 5d3eba066a..513823e3c6 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+@@ -690,6 +690,10 @@ object DockedMedia {
+         if (sharedCaption.isNotEmpty()) {
+             entries.forEach { it.caption = sharedCaption }
+         }
++        fun syncField() {
++            val enter = fragment.chatActivityEnterView ?: return
++            if (enter.messageEditText?.text?.toString() != sharedCaption) enter.setFieldText(sharedCaption)
++        }
+         var applied = false
+         fun apply() {
+             if (applied) return
+@@ -711,7 +715,7 @@ object DockedMedia {
+             // a caption typed right before closing the viewer has not been applied by its debounce yet
+             val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString()
+             if (live != null) sharedCaption = live
+-            if (sharedCaption != initialCaption) fragment.chatActivityEnterView?.setFieldText(sharedCaption)
++            syncField()
+             changed(key)
+         }
+         val provider = object : org.telegram.ui.PhotoViewer.EmptyPhotoViewerProvider() {
+@@ -734,13 +738,24 @@ object DockedMedia {
+             override fun getSelectedPhotosOrder(): ArrayList<Any> = order
+             override fun canEdit(index: Int): Boolean = true
+ 
+-            // the caption bar of the viewer, with the emoji button and the send/done of the action bar
++            // the one caption of the tray, as its own chat-style row above the viewer's bottom bar
+             override fun allowCaption(): Boolean = true
++            override fun isDockedMedia(): Boolean = true
+             override fun getDialogId(): Long = key.dialogId
+ 
+             override fun onApplyCaption(caption: CharSequence) {
+                 sharedCaption = caption.toString()
+                 entries.forEach { it.caption = sharedCaption }
++                syncField()
++            }
++
++            // a swipe must not drop the text typed since the last debounce
++            override fun willSwitchFromPhoto(messageObject: MessageObject?, fileLocation: TLRPC.FileLocation?, index: Int) {
++                if (index < 0) return
++                val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString() ?: sharedCaption
++                sharedCaption = live
++                entries.forEach { it.caption = live }
++                syncField()
+             }
+ 
+             // the send button of the viewer sends the tray, like the one of the picker sends the selection
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 0a2bf90020..847e53dbbe 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -725,7 +725,7 @@ object TeleTextRu {
+         "Ask before a call, naming who you're calling." to "Спрашивать перед звонком, называя, кому вы звоните.",
+         "Ask for the password when" to "Спрашивать пароль, когда",
+         "Asked before stars are spent or gifts leave your account, kept on this device only." to "Запрашивается перед тратой Stars или отправкой подарков из аккаунта; хранится только на этом устройстве.",
+-        "Attach media above the field (beta)" to "Прикреплять медиа над полем (бета)",
++        "Attach media above the field" to "Прикреплять медиа над полем",
+         "Backgrounds" to "Фоны",
+         "Backgrounds only for you" to "Фоны только для вас",
+         "Badges next to names in messages" to "Значки рядом с именами в сообщениях",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 88eda0ea98..1ba8f35b06 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -725,7 +725,7 @@ object TeleTextUk {
+         "Ask before a call, naming who you're calling." to "Питає перед викликом, називаючи того, кому ви телефонуєте.",
+         "Ask for the password when" to "Запитувати пароль, коли",
+         "Asked before stars are spent or gifts leave your account, kept on this device only." to "Запитується перед витратою Stars або передачею подарунків з вашого акаунта; зберігається лише на цьому пристрої.",
+-        "Attach media above the field (beta)" to "Прикріплювати медіа над полем (бета)",
++        "Attach media above the field" to "Прикріплювати медіа над полем",
+         "Backgrounds" to "Тла",
+         "Backgrounds only for you" to "Тла лише для вас",
+         "Badges next to names in messages" to "Позначки поруч з іменами в повідомленнях",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+index 7150e2b2c1..b372553506 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+@@ -284,7 +284,7 @@ object TeleSearch {
+             section(1104, "Messages as an image", "menus", TeleSettingsActivity.MODE_MENUS),
+             section(1105, "Screenshot of messages", "menus", TeleSettingsActivity.MODE_MENUS),
+             section(1106, "Pick brush colors from the image", "interface", TeleSettingsActivity.MODE_INTERFACE),
+-            section(1109, "Attach media above the field (beta)", "sending", TeleSettingsActivity.MODE_SENDING),
++            section(1109, "Attach media above the field", "sending", TeleSettingsActivity.MODE_SENDING),
+             section(1120, "Hide the gift button in the message field", "sending", TeleSettingsActivity.MODE_SENDING),
+             section(1121, "Hide similar channels", "chats", TeleSettingsActivity.MODE_CHATS),
+             section(1122, "Hide the collectible status hint", "interface", TeleSettingsActivity.MODE_INTERFACE),
+@@ -545,8 +545,8 @@ object TeleSearch {
+             section(1557, "Copy transaction link", "money", TeleSettingsActivity.MODE_MONEY, "Transaction links"),
+             section(1558, "Open in explorer", "money", TeleSettingsActivity.MODE_MONEY, "Transaction links"),
+             section(1559, "tonscan", "money", TeleSettingsActivity.MODE_MONEY, "Transaction links"),
+-            section(1564, "docked", "sending", TeleSettingsActivity.MODE_SENDING, "Attach media above the field (beta)"),
+-            section(1565, "beta", "sending", TeleSettingsActivity.MODE_SENDING, "Attach media above the field (beta)"),
++            section(1564, "docked", "sending", TeleSettingsActivity.MODE_SENDING, "Attach media above the field"),
++            section(1565, "beta", "sending", TeleSettingsActivity.MODE_SENDING, "Attach media above the field"),
+             section(1566, "album", "sending", TeleSettingsActivity.MODE_SENDING, "Show docked media as an album"),
+             section(1567, "grid", "sending", TeleSettingsActivity.MODE_SENDING, "Show docked media as an album"),
+             section(1568, "flying", "sending", TeleSettingsActivity.MODE_SENDING, "Turn off the text sending animation"),
