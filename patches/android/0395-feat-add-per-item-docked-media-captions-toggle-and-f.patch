@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Tue, 8 Dec 2026 17:03:41 +0300
+Subject: [PATCH] feat: add per-item docked media captions toggle and fix
+ recent search avatar shapes
+
+---
+ .../telegram/ui/Cells/ProfileSearchCell.java  |  1 +
+ .../src/main/java/tele/TeleConfig.kt          |  2 +
+ .../src/main/java/tele/helpers/DockedMedia.kt | 72 ++++++++++++++-----
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  2 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  2 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  4 +-
+ 6 files changed, 65 insertions(+), 18 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
+index 7b013ef565..e557142241 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileSearchCell.java
+@@ -891,6 +891,7 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
+         }
+ 
+         avatarImage.setRoundRadius(ChatObject.isCommunity(chat) ? DrawableUtils.getCommunityCardDrawableRadius(dp(46)) : chat != null && chat.monoforum ? 0 : rectangularAvatar ? dp(10) : chat != null && chat.forum ? dp(16) : dp(23));
++        tele.helpers.AvatarShape.applyToImageReceiver(avatarImage);
+         if (mask != 0) {
+             boolean continueUpdate = false;
+             if ((mask & MessagesController.UPDATE_MASK_AVATAR) != 0 && user != null || (mask & MessagesController.UPDATE_MASK_CHAT_AVATAR) != 0 && chat != null) {
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index 4254415312..d40d0b7446 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -320,6 +320,8 @@ object TeleConfig {
+     @JvmField
+     val DOCKED_GRID = BoolItem("docked_grid", false)
+     @JvmField
++    val DOCKED_PER_ITEM_CAPTIONS = BoolItem("docked_per_item_captions", false)
++    @JvmField
+     val ROUND_ZOOM = BoolItem("round_zoom", false)
+     @JvmField
+     val KEEP_ROUND_PINCH_ZOOM = BoolItem("keep_round_pinch_zoom", false)
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+index 513823e3c6..bb6b9241e4 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/DockedMedia.kt
+@@ -641,10 +641,19 @@ object DockedMedia {
+         item.stars = entry.starsAmount
+         item.videoInfo = entry.editedInfo
+         item.masks = entry.stickers
++        val perItemCaptions = TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value
++        if (perItemCaptions) {
++            item.caption = entry.caption?.toString()?.takeIf { it.isNotEmpty() }
++            item.entities = entry.entities?.let { ArrayList(it) }
++        }
+         if (!entry.isVideo && entry.imagePath != null && item.highQuality) {
+-            item.original = entry.clone().also { it.caption = null; it.entities = null }
++            item.original = entry.clone().also {
++                if (!perItemCaptions) { it.caption = null; it.entities = null }
++            }
++        }
++        item.source = entry.clone().also {
++            if (!perItemCaptions) { it.caption = null; it.entities = null }
+         }
+-        item.source = entry.clone().also { it.caption = null; it.entities = null }
+         return item
+     }
+ 
+@@ -654,6 +663,10 @@ object DockedMedia {
+             val entry = source.clone()
+             // the dock can toggle the spoiler after the source entry was captured
+             entry.hasSpoiler = item.spoiler
++            if (TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value) {
++                entry.caption = item.caption
++                entry.entities = item.entities?.let { ArrayList(it) }
++            }
+             return entry
+         }
+         val path = item.path ?: item.sendPath()
+@@ -663,6 +676,10 @@ object DockedMedia {
+         entry.hasSpoiler = item.spoiler
+         entry.ttl = item.ttl
+         entry.editedInfo = item.videoInfo
++        if (TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value) {
++            entry.caption = item.caption
++            entry.entities = item.entities?.let { ArrayList(it) }
++        }
+         return entry
+     }
+ 
+@@ -684,20 +701,35 @@ object DockedMedia {
+             selected[ids[i]] = entry
+             order.add(ids[i])
+         }
+-        // the tray has one caption, the text of the field; the viewer shows and edits that same text
++        val perItem = TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value
++        var currentViewerIndex = viewerIndex
+         val initialCaption = fragment.chatActivityEnterView?.messageEditText?.text?.toString().orEmpty()
+         var sharedCaption = initialCaption
+-        if (sharedCaption.isNotEmpty()) {
++        if (!perItem && sharedCaption.isNotEmpty()) {
+             entries.forEach { it.caption = sharedCaption }
+         }
+         fun syncField() {
++            if (perItem) return
+             val enter = fragment.chatActivityEnterView ?: return
+             if (enter.messageEditText?.text?.toString() != sharedCaption) enter.setFieldText(sharedCaption)
+         }
++        fun captureLiveCaption(targetIndex: Int = currentViewerIndex) {
++            val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString() ?: return
++            if (perItem) {
++                if (targetIndex in entries.indices) {
++                    entries[targetIndex].caption = live.takeIf { it.isNotEmpty() }
++                }
++            } else {
++                sharedCaption = live
++                entries.forEach { it.caption = live }
++            }
++        }
+         var applied = false
+         fun apply() {
+             if (applied) return
+             applied = true
++            // a caption typed right before closing the viewer has not been applied by its debounce yet
++            captureLiveCaption()
+             val current = tray(key) ?: return
+             val result = ArrayList<Item>()
+             for (item in current.items) {
+@@ -712,9 +744,6 @@ object DockedMedia {
+             }
+             current.items.clear()
+             current.items.addAll(result)
+-            // a caption typed right before closing the viewer has not been applied by its debounce yet
+-            val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString()
+-            if (live != null) sharedCaption = live
+             syncField()
+             changed(key)
+         }
+@@ -738,23 +767,28 @@ object DockedMedia {
+             override fun getSelectedPhotosOrder(): ArrayList<Any> = order
+             override fun canEdit(index: Int): Boolean = true
+ 
+-            // the one caption of the tray, as its own chat-style row above the viewer's bottom bar
++            // the caption bar of the viewer, as its own chat-style row above the viewer's bottom bar
+             override fun allowCaption(): Boolean = true
+             override fun isDockedMedia(): Boolean = true
+             override fun getDialogId(): Long = key.dialogId
+ 
+             override fun onApplyCaption(caption: CharSequence) {
+-                sharedCaption = caption.toString()
+-                entries.forEach { it.caption = sharedCaption }
+-                syncField()
++                if (perItem) {
++                    if (currentViewerIndex in entries.indices) {
++                        entries[currentViewerIndex].caption = caption.toString().takeIf { it.isNotEmpty() }
++                    }
++                } else {
++                    sharedCaption = caption.toString()
++                    entries.forEach { it.caption = sharedCaption }
++                    syncField()
++                }
+             }
+ 
+             // a swipe must not drop the text typed since the last debounce
+             override fun willSwitchFromPhoto(messageObject: MessageObject?, fileLocation: TLRPC.FileLocation?, index: Int) {
+                 if (index < 0) return
+-                val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString() ?: sharedCaption
+-                sharedCaption = live
+-                entries.forEach { it.caption = live }
++                captureLiveCaption(currentViewerIndex)
++                currentViewerIndex = index
+                 syncField()
+             }
+ 
+@@ -777,8 +811,7 @@ object DockedMedia {
+ 
+             // the close animation starts while the caption bar is still there, before its debounce may have applied
+             override fun onPreClose() {
+-                val live = org.telegram.ui.PhotoViewer.getInstance().getCurrentCaptionText()?.toString()
+-                if (live != null) sharedCaption = live
++                captureLiveCaption()
+             }
+ 
+             override fun willHidePhotoViewer() = apply()
+@@ -807,6 +840,11 @@ object DockedMedia {
+         info.hasMediaSpoilers = item.spoiler
+         info.stars = item.stars
+         info.highQuality = item.highQuality
++        if (TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value && !item.caption.isNullOrEmpty()) {
++            info.caption = item.caption
++            info.entities = item.entities
++            info.updateStickersOrder = SendMessagesHelper.checkUpdateStickersOrder(item.caption)
++        }
+         return info
+     }
+ 
+@@ -936,7 +974,7 @@ object DockedMedia {
+             }
+             val infos = ArrayList<SendMessagesHelper.SendingMediaInfo>(end - index)
+             for (i in index until end) infos.add(toInfo(items[i]))
+-            if (first && caption != null) {
++            if (first && caption != null && (!TeleConfig.DOCKED_PER_ITEM_CAPTIONS.value || infos[0].caption.isNullOrEmpty())) {
+                 infos[0].caption = caption
+                 infos[0].entities = captionEntities
+                 infos[0].updateStickersOrder = SendMessagesHelper.checkUpdateStickersOrder(caption)
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index b069fa38c5..5a4f5b9530 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -726,6 +726,8 @@ object TeleTextRu {
+         "Ask for the password when" to "Спрашивать пароль, когда",
+         "Asked before stars are spent or gifts leave your account, kept on this device only." to "Запрашивается перед тратой Stars или отправкой подарков из аккаунта; хранится только на этом устройстве.",
+         "Attach media above the field" to "Прикреплять медиа над полем",
++        "Captions for each media" to "Подпись для каждого медиа",
++        "Edit a separate caption for each photo or video in the docked viewer." to "Отдельная подпись для каждого фото или видео в просмотрщике.",
+         "Backgrounds" to "Фоны",
+         "Backgrounds only for you" to "Фоны только для вас",
+         "Badges next to names in messages" to "Значки рядом с именами в сообщениях",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 71298bc38c..4ce4ee7eda 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -726,6 +726,8 @@ object TeleTextUk {
+         "Ask for the password when" to "Запитувати пароль, коли",
+         "Asked before stars are spent or gifts leave your account, kept on this device only." to "Запитується перед витратою Stars або передачею подарунків з вашого акаунта; зберігається лише на цьому пристрої.",
+         "Attach media above the field" to "Прикріплювати медіа над полем",
++        "Captions for each media" to "Підпис для кожного медіа",
++        "Edit a separate caption for each photo or video in the docked viewer." to "Окремий підпис для кожного фото чи відео в переглядачі.",
+         "Backgrounds" to "Тла",
+         "Backgrounds only for you" to "Тла лише для вас",
+         "Badges next to names in messages" to "Позначки поруч з іменами в повідомленнях",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index def2d8bf7c..ed071784c5 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1564,6 +1564,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Send photos in HD by default" to "Send photos in full quality.",
+             "Start round video recording manually" to "The first press only opens the camera preview; press again to start recording.",
+             "Attach media above the field" to "Picked photos and videos wait above the field.",
++            "Captions for each media" to "Edit a separate caption for each photo or video in the docked viewer.",
+             "Send scheduled messages on time" to "Send due scheduled messages while tele runs.",
+             "Queue messages behind uploading media" to "Text waits for the media being uploaded. Send it early from its menu.",
+             "Send replies to older messages right away" to "Replies to older messages skip the queue.",
+@@ -2120,7 +2121,8 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 toggle("Send audio files as voice messages", TeleConfig.AUDIO_AS_VOICE),
+                 toggle("Attach media above the field", TeleConfig.DOCKED_MEDIA),
+                 *(if (all || TeleConfig.DOCKED_MEDIA.value) arrayOf(
+-                    toggle("Show docked media as an album", TeleConfig.DOCKED_GRID)
++                    toggle("Show docked media as an album", TeleConfig.DOCKED_GRID),
++                    toggle("Captions for each media", TeleConfig.DOCKED_PER_ITEM_CAPTIONS)
+                 ) else emptyArray<Row>()),
+                 toggle("Pad extreme image shapes", TeleConfig.PAD_PHOTO_SHAPES),
+                 Row(TYPE_SHADOW),
