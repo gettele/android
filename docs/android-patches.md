@@ -684,3 +684,15 @@ Adds a `tele -> profiles and ids -> Appearance` toggle (default off, Android 13+
 |---|
 | [`0399-feat-add-profile-gift-bubbles-toggle.patch`](../patches/android/0399-feat-add-profile-gift-bubbles-toggle.patch) |
 
+<a id="a038"></a>
+
+## A038 — Collapsible long rich messages
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> messages -> Rich messages` toggle (default off) with collapsible sub-options (`Count by` `Lines` or `Blocks`, configurable line/block limit) that collapses long rich messages with an animated bottom gradient fade and a stock-styled `Show all` / `Show less` button inside `RichMessageLayout`.
+
+| patch |
+|---|
+| [`0400-feat-add-collapsible-long-rich-messages-toggle.patch`](../patches/android/0400-feat-add-collapsible-long-rich-messages-toggle.patch) |
+

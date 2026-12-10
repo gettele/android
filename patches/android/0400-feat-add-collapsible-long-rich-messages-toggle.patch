@@ -1,0 +1,605 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Thu, 10 Dec 2026 22:04:24 +0300
+Subject: [PATCH] feat: add collapsible long rich messages toggle
+
+---
+ .../telegram/messenger/RichMessageLayout.java | 144 +++++++++++++++---
+ .../ui/Cells/ChatMessageTransitionParams.java |   2 +-
+ .../src/main/java/tele/TeleConfig.kt          |   8 +
+ .../java/tele/helpers/TeleRichCollapse.kt     | 136 +++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  10 ++
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  10 ++
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  57 +++++++
+ 7 files changed, 346 insertions(+), 21 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleRichCollapse.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/RichMessageLayout.java b/TMessagesProj/src/main/java/org/telegram/messenger/RichMessageLayout.java
+index 3be1490f88..b0136d8645 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/RichMessageLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/RichMessageLayout.java
+@@ -201,6 +201,13 @@ public class RichMessageLayout {
+     private LoadingDrawable showMoreLoading;
+     private final RectF showMoreRect = new RectF();
+     private boolean showMorePressed;
++    private org.telegram.ui.Components.Text teleCollapseText;
++    private String teleCollapseLabel;
++    public boolean teleCollapseAnimating;
++    private int teleCollapseFromHeight;
++    private boolean teleCollapseFromCollapsed;
++    private int teleLastAnimBottom = -1;
++    private float teleLastFadeAlpha;
+ 
+     private int fontSize;
+     private float density;
+@@ -399,6 +406,9 @@ public class RichMessageLayout {
+         if (messageObject == null || messageObject.messageOwner == null || messageObject.getDisplayRichMessage() == null) return;
+         richMessage = messageObject.getDisplayRichMessage();
+         isPart = richMessage.part;
++        if (prev != null && prev.isPart && !isPart) {
++            tele.helpers.TeleRichCollapse.markExpanded(messageObject);
++        }
+ 
+         this.prev = prev;
+         // A pageBlockGroup (top level of a streaming draft) is laid out as its blocks; it only says how they are typed
+@@ -1336,7 +1346,27 @@ public class RichMessageLayout {
+         return unsupportedBlocksRoot;
+     }
+ 
++    private boolean tele_isSingleWidget() {
++        return blocks.size() == 1 && blocks.get(0) instanceof RichWidgetBlock;
++    }
++
++    private boolean tele_canCollapse() {
++        return tele.helpers.TeleRichCollapse.canCollapse(messageObject, isPart, blocks, height, textPaint, tele_isSingleWidget());
++    }
++
++    private boolean tele_isCollapsed() {
++        return tele_canCollapse() && !tele.helpers.TeleRichCollapse.isExpanded(messageObject);
++    }
++
++    private int tele_collapsedHeight() {
++        final int cut = tele.helpers.TeleRichCollapse.collapsedHeightPx(blocks, height, textPaint);
++        return cut > 0 ? Math.min(height, cut) : height;
++    }
++
+     public int getMinWidth() {
++        if (tele_canCollapse()) {
++            return Math.max(minWidth, dp(140));
++        }
+         return minWidth;
+     }
+ 
+@@ -1347,11 +1377,17 @@ public class RichMessageLayout {
+     public int getHeight() {
+         if (isPart && height > dp(PART_MAX_HEIGHT_DP))
+             return dp(PART_MAX_HEIGHT_DP + 4 + 42 + 4);
+-        return height + (isPart ? dp(4 + 42 + 4) : 0);
++        if (isPart)
++            return height + dp(4 + 42 + 4);
++        if (tele_isCollapsed())
++            return tele_collapsedHeight() + dp(4 + 42 + 4);
++        if (tele_canCollapse())
++            return height + dp(4 + 42 + 4);
++        return height;
+     }
+ 
+     public int getLastLineWidth() {
+-        if (blocks.isEmpty() || isPart || isRtl()) return getMinWidth();
++        if (blocks.isEmpty() || isPart || tele_canCollapse() || isRtl()) return getMinWidth();
+         if (!quotes.isEmpty()) {
+             for (QuoteBackground q : quotes) {
+                 if (q.endBlockIndex >= blocks.size() - 1)
+@@ -1364,7 +1400,7 @@ public class RichMessageLayout {
+     }
+ 
+     public boolean forceNewLineForTime() {
+-        if (blocks.isEmpty() || isPart || isRtl()) return true;
++        if (blocks.isEmpty() || isPart || tele_canCollapse() || isRtl()) return true;
+         if (!quotes.isEmpty()) {
+             for (QuoteBackground q : quotes) {
+                 if (q.endBlockIndex >= blocks.size() - 1)
+@@ -1588,7 +1624,7 @@ public class RichMessageLayout {
+             detailsAnimating = false;
+             blockquoteAnimating = false;
+         }
+-        if (detailsAnimating || blockquoteAnimating) {
++        if (detailsAnimating || blockquoteAnimating || teleCollapseAnimating) {
+             hasClip = false;
+         }
+ 
+@@ -1675,17 +1711,40 @@ public class RichMessageLayout {
+         textPaint.linkColor = getThemedColor(isOut() ? Theme.key_chat_messageLinkOut : Theme.key_chat_messageLinkIn);
+ 
+         final boolean part = isPart;
+-        final int bottom = Math.min(height, dp(PART_MAX_HEIGHT_DP));
+-        if (part) {
++        final boolean teleCollapsed = !part && tele_isCollapsed();
++        final boolean teleExpanded = !part && !teleCollapsed && tele_canCollapse();
++        final float collapseProg = (!part && teleCollapseAnimating && tp != null)
++            ? Math.max(0f, Math.min(1f, tp.animateChangeProgress))
++            : 1f;
++        if (teleCollapseAnimating && collapseProg >= 1f) {
++            teleCollapseAnimating = false;
++        }
++        final int targetBottom = part ? Math.min(height, dp(PART_MAX_HEIGHT_DP)) : (teleCollapsed ? tele_collapsedHeight() : height);
++        final int bottom = (!part && teleCollapseAnimating)
++            ? Math.round(AndroidUtilities.lerp(teleCollapseFromHeight, targetBottom, collapseProg))
++            : targetBottom;
++        final float fadeAlpha = part
++            ? 1.0f
++            : (teleCollapseAnimating
++                ? AndroidUtilities.lerp(teleCollapseFromCollapsed ? 1f : 0f, teleCollapsed ? 1f : 0f, collapseProg)
++                : (teleCollapsed ? 1f : 0f));
++        final boolean clipContent = part || teleCollapsed || teleCollapseAnimating;
++        teleLastAnimBottom = clipContent ? bottom : -1;
++        teleLastFadeAlpha = fadeAlpha;
++        if (clipContent) {
+             canvas.saveLayerAlpha(-padLeft, 0, getMinWidth() + padRight, bottom, 0xFF, Canvas.ALL_SAVE_FLAG);
+         }
+         drawInternal(canvas, tp);
+-        if (part) {
+-            AndroidUtilities.rectTmp.set(-padLeft, bottom - dp(32), getMinWidth() + padRight, bottom);
+-            clip.draw(canvas, AndroidUtilities.rectTmp, GradientClip.BOTTOM, 1.0f);
++        if (clipContent) {
++            if (fadeAlpha > 0.001f) {
++                AndroidUtilities.rectTmp.set(-padLeft, bottom - dp(32), getMinWidth() + padRight, bottom);
++                clip.draw(canvas, AndroidUtilities.rectTmp, GradientClip.BOTTOM, fadeAlpha);
++            }
+             canvas.restore();
+ 
+-            drawShowMoreButton(canvas, bottom);
++            drawShowMoreButton(canvas, bottom, part ? null : (teleCollapsed ? tele.helpers.TeleRichCollapse.showAllLabel() : tele.helpers.TeleRichCollapse.showLessLabel()));
++        } else if (teleExpanded) {
++            drawShowMoreButton(canvas, height, tele.helpers.TeleRichCollapse.showLessLabel());
+         }
+     }
+ 
+@@ -1707,11 +1766,21 @@ public class RichMessageLayout {
+         }
+     }
+ 
+-    private void drawShowMoreButton(Canvas canvas, int contentBottom) {
++    private void drawShowMoreButton(Canvas canvas, int contentBottom, @Nullable String labelOverride) {
+         final int color = getThemedColor(isOut() ? Theme.key_chat_outPreviewInstantText : Theme.key_chat_inPreviewInstantText);
+ 
+-        if (showMoreText == null) {
+-            showMoreText = new org.telegram.ui.Components.Text(LocaleController.getString(R.string.ShowMore), 16, AndroidUtilities.bold());
++        final org.telegram.ui.Components.Text buttonText;
++        if (labelOverride == null) {
++            if (showMoreText == null) {
++                showMoreText = new org.telegram.ui.Components.Text(LocaleController.getString(R.string.ShowMore), 16, AndroidUtilities.bold());
++            }
++            buttonText = showMoreText;
++        } else {
++            if (teleCollapseText == null || !labelOverride.equals(teleCollapseLabel)) {
++                teleCollapseLabel = labelOverride;
++                teleCollapseText = new org.telegram.ui.Components.Text(labelOverride, 16, AndroidUtilities.bold());
++            }
++            buttonText = teleCollapseText;
+         }
+         if (showMoreBounce == null) {
+             showMoreBounce = new ButtonBounce(view, 1.5f, 2.0f);
+@@ -1724,13 +1793,13 @@ public class RichMessageLayout {
+         showMorePaint.setColor(Theme.multAlpha(color, 0.10f));
+ 
+         final float buttonHeight = dp(42);
+-        final float textWidth = showMoreText.getCurrentWidth();
++        final float textWidth = buttonText.getCurrentWidth();
+         final float buttonWidth = getMinWidth() + padLeft + padRight - dp(24);
+         final float cx = (getMinWidth() + padLeft + padRight) / 2f - padLeft;
+         final float top = contentBottom + dp(4);
+         showMoreRect.set(cx - buttonWidth / 2f, top, cx + buttonWidth / 2f, top + buttonHeight);
+ 
+-        final boolean loading = cell != null && delegate != null && delegate.isProgressLoading(cell, ChatActivity.PROGRESS_FULL_ARTICLE);
++        final boolean loading = labelOverride == null && cell != null && delegate != null && delegate.isProgressLoading(cell, ChatActivity.PROGRESS_FULL_ARTICLE);
+         if (showMoreLoading != null && !loading && !showMoreLoading.isDisappeared() && !showMoreLoading.isDisappearing()) {
+             showMoreLoading.disappear();
+         }
+@@ -1764,7 +1833,7 @@ public class RichMessageLayout {
+             showMoreLoading.draw(canvas);
+             if (view != null) view.invalidate();
+         }
+-        showMoreText.draw(canvas, showMoreRect.centerX() - textWidth / 2f, showMoreRect.centerY(), color, 1f);
++        buttonText.draw(canvas, showMoreRect.centerX() - textWidth / 2f, showMoreRect.centerY(), color, 1f);
+         if (scaleRestore) {
+             canvas.restore();
+         }
+@@ -1792,15 +1861,31 @@ public class RichMessageLayout {
+ 
+     public boolean drawOverlay(Canvas canvas, ColorFilter colorFilter) {
+         if (!isOverlayActive()) return false;
++        final boolean clipBottomFade = isPart || tele_isCollapsed() || (teleCollapseAnimating && teleLastAnimBottom >= 0);
++        final int bottom = teleLastAnimBottom >= 0
++            ? teleLastAnimBottom
++            : (isPart ? Math.min(height, dp(PART_MAX_HEIGHT_DP)) : tele_collapsedHeight());
++        final float fadeAlpha = teleLastAnimBottom >= 0 ? teleLastFadeAlpha : 1.0f;
++        if (clipBottomFade) {
++            canvas.saveLayerAlpha(-padLeft, 0, getMinWidth() + padRight, bottom, 0xFF, Canvas.ALL_SAVE_FLAG);
++        }
+         boolean drew = false;
+         for (int i = 0; i < blocks.size(); ++i) {
+             final RichBlock block = blocks.get(i);
+             if (!block.currVisible) continue;
++            if (clipBottomFade && block.currY >= bottom) continue;
+             canvas.save();
+             canvas.translate(0, block.currY);
+             if (block.drawOverlay(canvas, colorFilter)) drew = true;
+             canvas.restore();
+         }
++        if (clipBottomFade) {
++            if (fadeAlpha > 0.001f) {
++                AndroidUtilities.rectTmp.set(-padLeft, bottom - dp(32), getMinWidth() + padRight, bottom);
++                clip.draw(canvas, AndroidUtilities.rectTmp, GradientClip.BOTTOM, fadeAlpha);
++            }
++            canvas.restore();
++        }
+         return drew;
+     }
+ 
+@@ -1939,13 +2024,15 @@ public class RichMessageLayout {
+     public boolean onTouchEvent(MotionEvent event) {
+         final int act = event.getActionMasked();
+ 
++        final boolean teleHasButton = !isPart && tele_canCollapse();
++        final boolean hasButton = isPart || teleHasButton;
+         // A widget spans the bubble, its text paddings included; compact mode's paddings are the page's edges.
+         final float minX = startsWithMedia() && blocks.get(0) instanceof RichWidgetBlock ? -padLeft : isCompactIn() ? 0 : padLeft;
+-        if (act == MotionEvent.ACTION_DOWN && (event.getX() < minX || event.getX() > getMinWidth() + padRight)) {
++        if (act == MotionEvent.ACTION_DOWN && !(hasButton && showMoreRect.contains(event.getX(), event.getY())) && (event.getX() < minX || event.getX() > getMinWidth() + padRight)) {
+             return false;
+         }
+ 
+-        if (isPart) {
++        if (hasButton) {
+             final float x = event.getX();
+             final float y = event.getY();
+             if (act == MotionEvent.ACTION_DOWN) {
+@@ -1966,9 +2053,23 @@ public class RichMessageLayout {
+                     if (showMoreBounce != null) showMoreBounce.setPressed(false);
+                     final boolean hit = act == MotionEvent.ACTION_UP && showMoreRect.contains(x, y);
+                     showMorePressed = false;
+-                    if (hit && delegate != null && cell != null) {
++                    if (hit) {
+                         if (view != null) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+-                        delegate.didPressShowMore(cell);
++                        if (isPart) {
++                            if (delegate != null && cell != null) {
++                                delegate.didPressShowMore(cell);
++                            }
++                        } else {
++                            teleCollapseFromCollapsed = tele_isCollapsed();
++                            teleCollapseFromHeight = teleCollapseFromCollapsed ? tele_collapsedHeight() : height;
++                            final boolean nowExpanded = tele.helpers.TeleRichCollapse.toggle(messageObject);
++                            teleCollapseAnimating = true;
++                            if (view != null) view.invalidate();
++                            if (delegate != null && cell != null) {
++                                final boolean scrollByTop = nowExpanded || cell.getTop() >= 0;
++                                delegate.forceUpdate(cell, true, scrollByTop);
++                            }
++                        }
+                     }
+                     return true;
+                 }
+@@ -1976,6 +2077,9 @@ public class RichMessageLayout {
+         }
+ 
+         if (act == MotionEvent.ACTION_DOWN) {
++            if (teleHasButton && tele_isCollapsed() && event.getY() >= tele_collapsedHeight()) {
++                return false;
++            }
+             pressedBlock = null;
+             final float ey = event.getY();
+             int yAcc = 0;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
+index c06184f02e..59f2d1b03d 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageTransitionParams.java
+@@ -483,7 +483,7 @@ public class ChatMessageTransitionParams {
+             }
+         }
+ 
+-        if (cell.currentMessageObject.richLayout != null && (cell.currentMessageObject.richLayout.detailsAnimating || cell.currentMessageObject.richLayout.blockquoteAnimating)) {
++        if (cell.currentMessageObject.richLayout != null && (cell.currentMessageObject.richLayout.detailsAnimating || cell.currentMessageObject.richLayout.blockquoteAnimating || cell.currentMessageObject.richLayout.teleCollapseAnimating)) {
+             needsStopClipping = true;
+             changed = true;
+         }
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index bf35919b05..89da7ed555 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -478,6 +478,14 @@ object TeleConfig {
+     @JvmField
+     val DISABLE_PROFILE_GIFT_BUBBLES = BoolItem("disable_profile_gift_bubbles", false)
+     @JvmField
++    val COLLAPSE_RICH_MESSAGES = BoolItem("collapse_rich_messages", false)
++    @JvmField
++    val COLLAPSE_RICH_MODE = StringItem("collapse_rich_mode", "blocks")
++    @JvmField
++    val COLLAPSE_RICH_LINES = IntItem("collapse_rich_lines", 5)
++    @JvmField
++    val COLLAPSE_RICH_BLOCKS = IntItem("collapse_rich_blocks", 3)
++    @JvmField
+     val LOCAL_CHAT_BACKGROUNDS = BoolItem("local_chat_backgrounds", false)
+     @JvmField
+     val REGEX_SEARCH = BoolItem("regex_search", false)
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleRichCollapse.kt b/TMessagesProj/src/main/java/tele/helpers/TeleRichCollapse.kt
+new file mode 100644
+index 0000000000..9fd7e31987
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleRichCollapse.kt
+@@ -0,0 +1,136 @@
++package tele.helpers
++
++import android.text.TextPaint
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.RichMessageLayout
++import tele.TeleConfig
++
++object TeleRichCollapse {
++    private const val MAX_TRACKED = 512
++    const val MODE_LINES = "lines"
++    const val MODE_BLOCKS = "blocks"
++
++    val LINE_OPTIONS = intArrayOf(3, 5, 8, 10, 15, 20)
++    val BLOCK_OPTIONS = intArrayOf(1, 2, 3, 5, 8, 10)
++
++    private val expanded = LinkedHashSet<String>()
++
++    @JvmStatic
++    fun enabled(): Boolean = TeleConfig.COLLAPSE_RICH_MESSAGES.value
++
++    @JvmStatic
++    fun isBlocksMode(): Boolean = TeleConfig.COLLAPSE_RICH_MODE.value == MODE_BLOCKS
++
++    @JvmStatic
++    fun linesLimit(): Int = TeleConfig.COLLAPSE_RICH_LINES.value.coerceIn(1, 50)
++
++    @JvmStatic
++    fun blocksLimit(): Int = TeleConfig.COLLAPSE_RICH_BLOCKS.value.coerceIn(1, 50)
++
++    @JvmStatic
++    fun modeLabel(): String = if (isBlocksMode()) "Blocks" else "Lines"
++
++    /**
++     * Returns the clipped content height in px if this message should be collapsible, or -1 if it
++     * fits within the configured limit.
++     */
++    @JvmStatic
++    fun collapsedHeightPx(
++        blocks: List<RichMessageLayout.RichBlock>,
++        fullHeight: Int,
++        textPaint: TextPaint
++    ): Int {
++        if (isBlocksMode()) {
++            val limit = blocksLimit()
++            var count = 0
++            for (i in 0 until blocks.size) {
++                val block = blocks[i]
++                if (!block.currVisible || block.parentDetails != null || block is RichMessageLayout.RichDetailsEndBlock) {
++                    continue
++                }
++                count++
++                if (count > limit) {
++                    val cutY = block.currY.toInt()
++                    return if (cutY > 0 && cutY < fullHeight) cutY else -1
++                }
++            }
++            return -1
++        }
++        val lineHeight = maxOf(AndroidUtilities.dp(20f), textPaint.getFontMetricsInt(null))
++        val limitPx = lineHeight * linesLimit()
++        return if (fullHeight > limitPx + AndroidUtilities.dp(12f)) {
++            minOf(fullHeight, limitPx)
++        } else {
++            -1
++        }
++    }
++
++    @JvmStatic
++    fun canCollapse(
++        messageObject: MessageObject?,
++        isPart: Boolean,
++        blocks: List<RichMessageLayout.RichBlock>,
++        fullHeight: Int,
++        textPaint: TextPaint,
++        isSingleWidget: Boolean
++    ): Boolean {
++        if (!enabled() || isPart || isSingleWidget || messageObject == null) return false
++        return collapsedHeightPx(blocks, fullHeight, textPaint) > 0
++    }
++
++    @JvmStatic
++    fun isExpanded(messageObject: MessageObject?): Boolean {
++        val key = keyOf(messageObject) ?: return false
++        synchronized(expanded) {
++            return expanded.contains(key)
++        }
++    }
++
++    @JvmStatic
++    fun markExpanded(messageObject: MessageObject?) {
++        val key = keyOf(messageObject) ?: return
++        synchronized(expanded) {
++            expanded.remove(key)
++            expanded.add(key)
++            trim()
++        }
++    }
++
++    @JvmStatic
++    fun toggle(messageObject: MessageObject?): Boolean {
++        val key = keyOf(messageObject) ?: return false
++        synchronized(expanded) {
++            return if (expanded.remove(key)) {
++                false
++            } else {
++                expanded.add(key)
++                trim()
++                true
++            }
++        }
++    }
++
++    @JvmStatic
++    fun showAllLabel(): String = TeleLowercase.lc("Show all")
++
++    @JvmStatic
++    fun showLessLabel(): String = TeleLowercase.lc("Show less")
++
++    private fun keyOf(messageObject: MessageObject?): String? {
++        if (messageObject == null) return null
++        return "${messageObject.currentAccount}:${messageObject.dialogId}:${messageObject.id}"
++    }
++
++    private fun trim() {
++        while (expanded.size > MAX_TRACKED) {
++            val it = expanded.iterator()
++            if (it.hasNext()) {
++                it.next()
++                it.remove()
++            } else {
++                break
++            }
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 60e47eb9f5..3906114175 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -738,6 +738,16 @@ object TeleTextRu {
+         "Show pinned profile gifts as orbiting 3D bubbles around the avatar." to "Показывать закреплённые подарки в профиле как 3D-пузыри вокруг аватара.",
+         "Disable profile gift bubbles" to "Отключить пузыри подарков в профиле",
+         "Keep pinned profile gifts flat around the avatar instead of orbiting bubbles." to "Показывать закреплённые подарки в профиле плоскими вокруг аватара вместо пузырей.",
++        "Rich messages" to "Расширенные сообщения",
++        "Collapse long rich messages" to "Сворачивать длинные расширенные сообщения",
++        "Collapse long rich messages with a Show all button." to "Сворачивать длинные расширенные сообщения с кнопкой «Показать всё».",
++        "Count by" to "Считать по",
++        "Lines" to "Строкам",
++        "Blocks" to "Блокам",
++        "Lines before collapse" to "Строк до сворачивания",
++        "Blocks before collapse" to "Блоков до сворачивания",
++        "Show all" to "Показать всё",
++        "Show less" to "Свернуть",
+         "Bookmark messages and step through them. Stored locally." to "Добавлять сообщения в закладки и переходить по ним. Хранится локально.",
+         "Bookmarks" to "Закладки",
+         "Bot api style ids" to "ID в стиле Bot API",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 2a00003eb4..ede76c80d0 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -738,6 +738,16 @@ object TeleTextUk {
+         "Show pinned profile gifts as orbiting 3D bubbles around the avatar." to "Показувати закріплені подарунки в профілі як 3D-бульбашки навколо аватара.",
+         "Disable profile gift bubbles" to "Вимкнути бульбашки подарунків у профілі",
+         "Keep pinned profile gifts flat around the avatar instead of orbiting bubbles." to "Показувати закріплені подарунки в профілі плоскими навколо аватара замість бульбашок.",
++        "Rich messages" to "Розширені повідомлення",
++        "Collapse long rich messages" to "Згортати довгі розширені повідомлення",
++        "Collapse long rich messages with a Show all button." to "Згортати довгі розширені повідомлення з кнопкою «Показати все».",
++        "Count by" to "Рахувати за",
++        "Lines" to "Рядками",
++        "Blocks" to "Блоками",
++        "Lines before collapse" to "Рядків до згортання",
++        "Blocks before collapse" to "Блоків до згортання",
++        "Show all" to "Показати все",
++        "Show less" to "Згорнути",
+         "Bookmark messages and step through them. Stored locally." to "Додавайте повідомлення до закладок і переходьте між ними. Зберігається локально.",
+         "Bookmarks" to "Закладки",
+         "Bot api style ids" to "ID у стилі Bot API",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 0e104ed8fc..b31adbea3b 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -418,6 +418,45 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         showDialog(builder.create())
+     }
+ 
++    private fun chooseRichCollapseMode() {
++        val activity = parentActivity ?: return
++        val values = arrayOf(tele.helpers.TeleRichCollapse.MODE_LINES, tele.helpers.TeleRichCollapse.MODE_BLOCKS)
++        val labels = arrayOf(lc("Lines"), lc("Blocks"))
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Count by"))
++        builder.setItems(labels) { _, which ->
++            TeleConfig.set(TeleConfig.COLLAPSE_RICH_MODE, values[which])
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
++    private fun chooseRichCollapseLines() {
++        val activity = parentActivity ?: return
++        val values = tele.helpers.TeleRichCollapse.LINE_OPTIONS
++        val labels = Array(values.size) { values[it].toString() }
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Lines before collapse"))
++        builder.setItems(labels) { _, which ->
++            TeleConfig.set(TeleConfig.COLLAPSE_RICH_LINES, values[which])
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
++    private fun chooseRichCollapseBlocks() {
++        val activity = parentActivity ?: return
++        val values = tele.helpers.TeleRichCollapse.BLOCK_OPTIONS
++        val labels = Array(values.size) { values[it].toString() }
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Blocks before collapse"))
++        builder.setItems(labels) { _, which ->
++            TeleConfig.set(TeleConfig.COLLAPSE_RICH_BLOCKS, values[which])
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
+     private fun chooseMapService() {
+         val activity = parentActivity ?: return
+         val sites = tele.helpers.MapService.SITES
+@@ -1008,6 +1047,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             row.type == TYPE_VALUE && row.item == TeleConfig.VIDEO_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.VIDEO, "Video volume")
+             row.type == TYPE_VALUE && row.item == TeleConfig.VOICE_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.VOICE, "Voice message volume")
+             row.type == TYPE_VALUE && row.item == TeleConfig.ROUND_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.ROUND, "Round video volume")
++            row.type == TYPE_VALUE && row.item == TeleConfig.COLLAPSE_RICH_MODE -> chooseRichCollapseMode()
++            row.type == TYPE_VALUE && row.item == TeleConfig.COLLAPSE_RICH_LINES -> chooseRichCollapseLines()
++            row.type == TYPE_VALUE && row.item == TeleConfig.COLLAPSE_RICH_BLOCKS -> chooseRichCollapseBlocks()
+             row.type == TYPE_LINK || row.type == TYPE_LINK_ICON -> when (row.mode) {
+                 TeleNamesActivity.MODE_LOCAL -> presentFragment(TeleNamesActivity(TeleNamesActivity.MODE_LOCAL))
+                 TeleNamesActivity.MODE_ALIAS -> presentFragment(TeleNamesActivity(TeleNamesActivity.MODE_ALIAS))
+@@ -1360,6 +1402,11 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             ),
+             TeleConfig.ATTACH_BUTTON_LEFT.key to listOf(
+                 TeleConfig.EMOJI_ABOVE_ATTACH.key
++            ),
++            TeleConfig.COLLAPSE_RICH_MESSAGES.key to listOf(
++                TeleConfig.COLLAPSE_RICH_MODE.key,
++                TeleConfig.COLLAPSE_RICH_LINES.key,
++                TeleConfig.COLLAPSE_RICH_BLOCKS.key
+             )
+         )
+ 
+@@ -1653,6 +1700,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Fill the whole profile" to "The whole profile takes the color of the photo.",
+             "Profile gift bubbles" to "Show pinned profile gifts as orbiting 3D bubbles around the avatar.",
+             "Disable profile gift bubbles" to "Keep pinned profile gifts flat around the avatar instead of orbiting bubbles.",
++            "Collapse long rich messages" to "Collapse long rich messages with a Show all button.",
+             "Lowercase everything" to "Interface text in lowercase; messages and names stay as they are.",
+             "Show sticker captions" to "Captions show under stickers and in previews.",
+             "Send stickers with captions" to "Text in the field goes out as the caption of a sticker.",
+@@ -2059,6 +2107,15 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "Code blocks"),
+                 toggle("Line numbers in code blocks", TeleConfig.CODE_LINE_NUMBERS),
+                 Row(TYPE_SHADOW),
++                Row(TYPE_HEADER, "Rich messages"),
++                toggle("Collapse long rich messages", TeleConfig.COLLAPSE_RICH_MESSAGES),
++                Row(TYPE_VALUE, "Count by", value = tele.helpers.TeleRichCollapse.modeLabel(), item = TeleConfig.COLLAPSE_RICH_MODE),
++                if (tele.helpers.TeleRichCollapse.isBlocksMode()) {
++                    Row(TYPE_VALUE, "Blocks before collapse", value = tele.helpers.TeleRichCollapse.blocksLimit().toString(), item = TeleConfig.COLLAPSE_RICH_BLOCKS)
++                } else {
++                    Row(TYPE_VALUE, "Lines before collapse", value = tele.helpers.TeleRichCollapse.linesLimit().toString(), item = TeleConfig.COLLAPSE_RICH_LINES)
++                },
++                Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Drafts and privacy"),
+                 toggle("Keep drafts on this device", TeleConfig.LOCAL_DRAFTS),
+                 tele.helpers.SavedDrafts.count(UserConfig.selectedAccount).let { link("Saved drafts", TeleDraftsActivity.MODE_DRAFTS, if (it > 0) it.toString() else "None", "tele-saved-drafts") },
