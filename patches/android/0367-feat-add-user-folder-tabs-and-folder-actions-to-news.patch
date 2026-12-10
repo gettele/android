@@ -5,16 +5,16 @@ Subject: [PATCH] feat: add user folder tabs and folder actions to news feed
 
 ---
  .../java/org/telegram/ui/ChatActivity.java    |   2 +
- .../java/org/telegram/ui/NewsActivity.java    | 273 +++++++++++++++-
+ .../java/org/telegram/ui/NewsActivity.java    | 271 +++++++++++++++-
  .../src/main/java/tele/helpers/NewsFolders.kt | 295 ++++++++++++++++++
- 3 files changed, 555 insertions(+), 15 deletions(-)
+ 3 files changed, 554 insertions(+), 14 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/NewsFolders.kt
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index c788c4a9d6..3e3446171c 100644
+index 0ec12da5ad..a84b6131ab 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-@@ -18559,6 +18559,8 @@ public class ChatActivity extends BaseFragment implements
+@@ -18623,6 +18623,8 @@ public class ChatActivity extends BaseFragment implements
                  });
          final boolean separateNewsActions = tele.TeleConfig.FORCE_NEWS_FEED.getValue() && tele.TeleConfig.SEPARATE_NEWS_ACTIONS.getValue();
          if (inNews) {
@@ -24,10 +24,10 @@ index c788c4a9d6..3e3446171c 100644
                      () -> changeChannelNews(false, false));
              options.add(R.drawable.msg_leave, LocaleController.getString(separateNewsActions ? R.string.LeaveChannel : R.string.ChannelRemoveFromNews), true,
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
-index 150648edad..f5973b543c 100644
+index d782cfeaf7..412306676e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/NewsActivity.java
-@@ -158,6 +158,11 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -167,6 +167,11 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
      private int lastFontSize = SharedConfig.fontSize;
      private ViewPagerFixed pager;
      private FilterTabsView tabs;
@@ -39,8 +39,8 @@ index 150648edad..f5973b543c 100644
      // The chat list's search pill under the header; it scrolls away with the feed and opens the search mode.
      private FragmentSearchField searchField;
      private float searchFieldOpen;
-@@ -215,6 +220,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-         boolean loading, loaded, endReached, error, refreshPending, refreshing, retryRefresh;
+@@ -229,6 +234,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         boolean pulled;
          boolean cacheLoading, cacheLoaded, openRefreshInFlight, wantsOpenRefresh, hasNewer;
          long lastRefreshTime;
 +        int filterId;
@@ -49,18 +49,21 @@ index 150648edad..f5973b543c 100644
          TL_feed.FeedPosition offset, readPosition;
          Runnable readRunnable;
          // [NEWS-ADS] A post's (readKey) height when it was last laid out: the gap between two ads is measured with them.
-@@ -226,8 +234,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -254,11 +262,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
  
      @Override public boolean onFragmentCreate() {
          if (!super.onFragmentCreate()) return false;
 +        folderFeeds.put(0, feeds[ADDED]);
          getNotificationCenter().addWeakObserver(this, NotificationCenter.channelNewsUpdated);
          getNotificationCenter().addWeakObserver(this, NotificationCenter.didReceiveNewMessages);
+         getNotificationCenter().addWeakObserver(this, NotificationCenter.newsSettingsUpdated);
+         getNotificationCenter().addWeakObserver(this, NotificationCenter.newsFeedRead);
+         getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogsNeedReload);
 +        getNotificationCenter().addWeakObserver(this, NotificationCenter.dialogFiltersUpdated);
-         for (int i = 0; i < reads.length; i++) reads[i] = new FeedReports.Reads(currentAccount, surface(i));
-         AndroidUtilities.runOnUIThread(telemetryTick, 100);
-         FeedReports.resume(currentAccount);
-@@ -235,15 +245,34 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         loadArchiveForSources();
+         // [NEWS-SETTINGS] the saved settings without loading a feed; News opens on the tab the user left it on
+         shownTab = NewsSettings.isOpenAdded(currentAccount) ? 1 : 0;
+@@ -270,8 +280,26 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
      }
  
      @Override public void didReceivedNotification(int id, int account, Object... args) {
@@ -86,9 +89,10 @@ index 150648edad..f5973b543c 100644
 +                if (st != feeds[ADDED]) st.loaded = false;
 +            }
 +            loadFeed(ADDED, true);
-         } else if (id == NotificationCenter.didReceiveNewMessages) {
-             long dialogId = (Long) args[0];
-             if ((Boolean) args[2] || (Integer) args[3] != 0 || dialogId >= 0) return;
+         } else if (id == NotificationCenter.newsSettingsUpdated) {
+             // [NEWS-SETTINGS] the server's settings differ from the device's (another session, or the first load)
+             update(feeds[0]);
+@@ -302,7 +330,8 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
              // Added includes every subscribed broadcast channel, not only in_news ones.
              TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
              if (!ChatObject.isChannelAndNotMegaGroup(chat) || ChatObject.isNotInChat(chat)) return;
@@ -98,17 +102,17 @@ index 150648edad..f5973b543c 100644
              // An unloaded or refreshing feed will fetch these posts from the server.
              if (!state.loaded || state.loading && state.refreshing) return;
              ArrayList<MessageObject> messages = (ArrayList<MessageObject>) args[1];
-@@ -463,6 +492,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -537,6 +566,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          simpleActionBar.setBackground(null);
          tabs = createTabs(context);
          simpleActionBar.addView(tabs, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
 +        folderTabs = createFolderTabs(context);
 +        root.addView(folderTabs, root.indexOfChild(simpleActionBar), LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, FOLDER_BAR_HEIGHT, Gravity.TOP, 12, 0, 12, 0));
 +        rebuildFolderTabs();
-         GlassSourceColor source = saveInterestsBlurSource = new GlassSourceColor();
-         source.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
-         BlurredBackgroundDrawableViewFactory factory = new BlurredBackgroundDrawableViewFactory(source);
-@@ -495,8 +527,8 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         BlurredBackgroundDrawableViewFactory factory = whiteIslandFactory();
+         saveInterestsPill = new ProfileActivity.Button2(context);
+         BlurredBackgroundDrawable background = factory.create(saveInterestsPill,
+@@ -590,8 +622,8 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
      }
  
      private UniversalRecyclerView createFeedList(Context context, int page) {
@@ -118,7 +122,7 @@ index 150648edad..f5973b543c 100644
              if (page == SEARCH && TextUtils.isEmpty(searchQuery)) return;
              NewsAds.Queue adQueue = adQueue(page);
              int adDesign = adQueue == null ? NewsAds.DESIGN_OFF : NewsAds.getDesign();
-@@ -557,6 +589,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -694,6 +726,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
                  onAdClick((FeedAdCell) view, ((FeedAdCell) view).getPartAt(x, y));
                  return;
              }
@@ -126,15 +130,15 @@ index 150648edad..f5973b543c 100644
              if (item.object instanceof MessageObject) {
                  MessageObject message = (MessageObject) item.object;
                  FeedItemCell cell = view instanceof FeedItemCell ? (FeedItemCell) view : null;
-@@ -591,6 +624,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-                 else if (getParentActivity() != null) AndroidUtilities.hideKeyboard(getParentActivity().getCurrentFocus());
+@@ -729,6 +762,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
              }
              @Override public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
+                 if (settingsHint != null) settingsHint.invalidate(); // [TOOLTIP-GLASS] the frost follows the feed
 +                FeedState state = feeds[page];
                  if (page != SEARCH) {
                      updateSearchField();
                      trackNewPostsSeen(page);
-@@ -732,21 +766,27 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -871,21 +905,27 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          return (simpleActionBar.getOccupyStatusBar() ? AndroidUtilities.statusBarHeight : 0) + ActionBar.getCurrentActionBarHeight() + simpleActionBar.getExtraHeight();
      }
  
@@ -165,7 +169,7 @@ index 150648edad..f5973b543c 100644
              headerFade.requestLayout();
          }
      }
-@@ -917,21 +957,31 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1068,22 +1108,32 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          } else {
              TL_feed.TL_feed_getFeed req = new TL_feed.TL_feed_getFeed();
              req.limit = PAGE_SIZE;
@@ -176,6 +180,7 @@ index 150648edad..f5973b543c 100644
 +        if (refresh) state.autoPages = 0;
          int requestId = getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
              if (destroyed) return;
+             if (response instanceof TL_feed.FeedMessages) NewsSettings.apply(currentAccount, NewsSettings.settingsOf((TL_feed.FeedMessages) response));
              state.loading = false;
 +            if (page == ADDED && state.filterId != 0 && !state.clientFilter && error != null) {
 +                FileLog.d("tele_news_folder: getFeed filterId=" + state.filterId + " err=" + error.text + ", falling back to client filter");
@@ -199,7 +204,7 @@ index 150648edad..f5973b543c 100644
                  return;
              }
              boolean cascade = refresh || !state.loaded;
-@@ -978,7 +1028,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1130,7 +1180,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
                  cachePeers(feed.users, feed.chats);
                  if (feed.read_max_position != null && isNewer(feed.read_max_position, state.readPosition)) state.readPosition = feed.read_max_position;
                  count = feed.messages.size();
@@ -214,7 +219,7 @@ index 150648edad..f5973b543c 100644
                  // Prefer the server cursor; older responses may only include messages.
                  if (feed.min_position != null) {
                      state.offset = feed.min_position;
-@@ -997,11 +1053,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1149,11 +1205,13 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
                  // A short batch can still be followed by more recommendations.
                  // Search has no cursor (feed.getForYou takes a query and a limit only): asked again, the server sends the same
                  // results, so its first answer is all of them. Paging on asked again and again, its rows coming and going.
@@ -230,9 +235,9 @@ index 150648edad..f5973b543c 100644
              cascade &= !state.error && state.list != null;
              // Unanimated so the item animator doesn't fight the cascade.
              if (cascade) state.list.adapter.update(false);
-@@ -1023,6 +1081,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-                 prefetch(page);
+@@ -1176,6 +1234,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
                  placeAds(page);
+                 translateVisible(page);
              });
 +            if (page == ADDED && state.filterId != 0 && state.clientFilter && !state.error && !state.endReached && state.items.size() < 10 && state.autoPages < 5) {
 +                state.autoPages++;
@@ -241,7 +246,7 @@ index 150648edad..f5973b543c 100644
          }));
          getConnectionsManager().bindRequestToGuid(requestId, classGuid);
      }
-@@ -1097,6 +1159,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1250,6 +1312,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          position.date = max.date;
          position.peer = max.peer_id;
          position.id = max.id;
@@ -249,7 +254,7 @@ index 150648edad..f5973b543c 100644
          if (!isNewer(position, state.readPosition)) return;
          state.readPosition = position;
          getMessagesStorage().updateNewsFeedState(1, state.offset, state.readPosition);
-@@ -1105,6 +1168,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1258,6 +1321,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          AndroidUtilities.runOnUIThread(state.readRunnable = () -> {
              state.readRunnable = null;
              TL_feed.TL_feed_readFeed req = new TL_feed.TL_feed_readFeed();
@@ -257,7 +262,7 @@ index 150648edad..f5973b543c 100644
              req.max_position = state.readPosition;
              getConnectionsManager().sendRequest(req, (response, error) -> {
                  if (response instanceof TLRPC.Updates) getMessagesController().processUpdates((TLRPC.Updates) response, false);
-@@ -1344,6 +1408,12 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -1997,6 +2061,12 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          if (searchResultsVisible) return true;
          if (pager == null || simpleActionBar == null || pager.isManualScrolling()) return false;
          int[] location = new int[2];
@@ -270,10 +275,10 @@ index 150648edad..f5973b543c 100644
          simpleActionBar.getLocationOnScreen(location);
          // Header gestures navigate the main tabs. On the feed, a swipe toward the next page goes to Chats from either
          // page; a swipe back from Added returns to For you (the feed pager's), from For you it is the main tabs'.
-@@ -1485,8 +1555,21 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-         if (searchRunnable != null) AndroidUtilities.cancelRunOnUIThread(searchRunnable);
-         getNotificationCenter().removeObserver(this, NotificationCenter.channelNewsUpdated);
-         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
+@@ -2141,8 +2211,21 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         getNotificationCenter().removeObserver(this, NotificationCenter.newsSettingsUpdated);
+         getNotificationCenter().removeObserver(this, NotificationCenter.newsFeedRead);
+         getNotificationCenter().removeObserver(this, NotificationCenter.dialogsNeedReload);
 +        getNotificationCenter().removeObserver(this, NotificationCenter.dialogFiltersUpdated);
          Bulletin.removeDelegate(this);
          super.onFragmentDestroy();
@@ -292,8 +297,8 @@ index 150648edad..f5973b543c 100644
          for (FeedState state : feeds) {
              if (state.readRunnable != null) {
                  AndroidUtilities.cancelRunOnUIThread(state.readRunnable);
-@@ -1535,13 +1618,23 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-             options.addGap();
+@@ -2198,6 +2281,16 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+             options.add(R.drawable.msg_block2, dontTranslateText(skipLanguage), () -> dontTranslate(skipLanguage)).makeMultiline(false);
          }
          options.add(R.drawable.msg_share, getString(R.string.ShareFile), () -> forward(page, message, messages));
 +        boolean showAddToFolder = page == ADDED;
@@ -306,20 +311,12 @@ index 150648edad..f5973b543c 100644
 +                tele.helpers.NewsFolders.showAddToFolderSheet(this, message.getDialogId(), null)
 +            );
 +        }
-         boolean showShot = tele.helpers.TeleShot.enabled();
-         if (showShot) {
+         if (tele.helpers.TeleShot.enabled()) {
              options.add(R.drawable.msg_gallery, tele.helpers.TeleLowercase.lc("Shot"), () ->
                  tele.ui.TeleNewsShotSheet.open(this, message, album)
-             );
-         }
--        int menuHeight = (recommended ? dp(FEEDBACK_ROW + 8) : 0) + dp(48) * (1 + (showShot ? 1 : 0)) + dp(16);
-+        int menuHeight = (recommended ? dp(FEEDBACK_ROW + 8) : 0) + dp(48) * (1 + (showAddToFolder ? 1 : 0) + (showShot ? 1 : 0)) + dp(16);
-         // It rests between the header and the tab bar, never under their pills.
-         int[] location = new int[2];
-         fragmentView.getLocationInWindow(location);
-@@ -2149,8 +2242,18 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
-                 LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, FEEDBACK_ROW));
-             menu.addView(new ActionBarPopupWindow.GapView(getParentActivity(), resourceProvider), LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 8));
+@@ -2829,8 +2922,18 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+         if (skipLanguage != null) {
+             previewItem(menu, !recommended, false, R.drawable.msg_block2, dontTranslateText(skipLanguage), () -> dontTranslate(skipLanguage)).setMultiline(false);
          }
 +        boolean showAddToFolder = page == ADDED;
 +        if (!showAddToFolder && message.getDialogId() < 0) {
@@ -327,8 +324,8 @@ index 150648edad..f5973b543c 100644
 +            showAddToFolder = ChatObject.isChannelAndNotMegaGroup(chat) && (!ChatObject.isNotInChat(chat) || chat.in_news);
 +        }
          boolean showShot = tele.helpers.TeleShot.enabled();
--        previewItem(menu, !recommended, !showShot, R.drawable.msg_share, getString(R.string.ShareFile), () -> forward(page, message, messages));
-+        previewItem(menu, !recommended, !showAddToFolder && !showShot, R.drawable.msg_share, getString(R.string.ShareFile), () -> forward(page, message, messages));
+-        previewItem(menu, !recommended && skipLanguage == null, !showShot, R.drawable.msg_share, getString(R.string.ShareFile), () -> forward(page, message, messages));
++        previewItem(menu, !recommended && skipLanguage == null, !showAddToFolder && !showShot, R.drawable.msg_share, getString(R.string.ShareFile), () -> forward(page, message, messages));
 +        if (showAddToFolder) {
 +            previewItem(menu, false, !showShot, R.drawable.msg_addfolder, getString(R.string.FilterAddTo), () ->
 +                tele.helpers.NewsFolders.showAddToFolderSheet(this, message.getDialogId(), null)
@@ -337,7 +334,7 @@ index 150648edad..f5973b543c 100644
          if (showShot) {
              previewItem(menu, false, true, R.drawable.msg_gallery, tele.helpers.TeleLowercase.lc("Shot"), () ->
                  tele.ui.TeleNewsShotSheet.open(this, message, messages.size() > 1 ? messages : null)
-@@ -2891,7 +2994,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -3932,7 +4035,9 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          int next = position > current ? current + 1 : current - 1;
          float collapse = AndroidUtilities.lerp(searchFieldCollapse(current), searchFieldCollapse(next), offset);
          float height = dp(DialogsActivity.SEARCH_FIELD_HEIGHT);
@@ -348,7 +345,7 @@ index 150648edad..f5973b543c 100644
          // Searching, the pill rises into the header row as the tabs and the menu fade, as on the chat list.
          float rowTop = getSearchFieldOpenTop();
          searchField.setTranslationY(AndroidUtilities.lerp(top, rowTop, searchFieldOpen));
-@@ -2905,6 +3010,19 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -3946,6 +4051,19 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          // In the header row it sits above the header, so its X and its text take the touches there.
          searchField.setTranslationZ(searchFieldOpen > 0 ? dp(1) : 0);
          float header = 1f - searchFieldOpen;
@@ -368,7 +365,7 @@ index 150648edad..f5973b543c 100644
          if (tabs != null) {
              // Alpha only: a scale's sub-pixel tail made the labels step a pixel as they settled. Taps are off while
              // searching (canPerformActions), so the pill needs no visibility change either.
-@@ -3470,6 +3588,131 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
+@@ -4569,6 +4687,131 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
          scrollToTopOfPage(page);
      }
  
