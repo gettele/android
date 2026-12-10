@@ -373,8 +373,8 @@ def notes(changelog, repo, revision=''):
         '',
         '## download',
         '',
-        f'[{name}](https://github.com/{repo}/releases/download/{tag}/{name}): install it over your tele. '
-        'a running tele finds this release within 3 hours, or right away with settings → tele → check for updates.',
+        f'[{name}](https://github.com/{repo}/releases/download/{tag}/{name}) — '
+        'install over your current app, or check settings → tele → updates.',
     ]
     if changelog.get('footer'):
         lines += ['', changelog['footer']]

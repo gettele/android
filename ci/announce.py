@@ -113,7 +113,7 @@ def message(changelog, repo):
             lines += [item_line(item, repo, revision) for item in items]
     lines += [
         '',
-        'the apk is in the release: install it over your tele. a running tele finds this release within 3 hours.',
+        'install over your current app, or check settings → tele → updates.',
         '',
         '<tg-button-row>'
         f'<tg-button type="url" url="https://github.com/{quote(repo, safe="/")}/releases/tag/{quote(tag, safe="")}">download</tg-button>'
