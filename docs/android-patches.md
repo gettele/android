@@ -672,3 +672,15 @@ Adds a glass folder tabs bar below the `For you / Added` switcher on the News `A
 |---|
 | [`0367-feat-add-user-folder-tabs-and-folder-actions-to-news.patch`](../patches/android/0367-feat-add-user-folder-tabs-and-folder-actions-to-news.patch) |
 
+<a id="a037"></a>
+
+## A037 — Profile gift bubbles toggle
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> profiles and ids -> Appearance` toggle (default off, Android 13+) to enable orbiting AGSL gift bubbles around profile avatars independently of `SharedConfig.profileNewDesign`, plus a hidden `DISABLE_PROFILE_GIFT_BUBBLES` config item to force flat gifts when bubbles become stock default.
+
+| patch |
+|---|
+| [`0399-feat-add-profile-gift-bubbles-toggle.patch`](../patches/android/0399-feat-add-profile-gift-bubbles-toggle.patch) |
+
