@@ -7,10 +7,11 @@ Subject: [PATCH] feat: show update modal when a new tele build is available
  .../main/java/tele/helpers/TeleChangelog.kt   |   1 +
  .../src/main/java/tele/helpers/TeleTextRu.kt  |  11 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |  11 +
- .../src/main/java/tele/helpers/TeleUpdater.kt | 141 ++++++-
- .../src/main/java/tele/ui/TeleUpdateSheet.kt  | 370 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleUpdater.kt | 147 ++++++-
+ .../src/main/java/tele/ui/TeleUpdateLayout.kt |  84 +++-
+ .../src/main/java/tele/ui/TeleUpdateSheet.kt  | 407 ++++++++++++++++++
  .../tele/ui/settings/TeleSettingsActivity.kt  |  14 +-
- 6 files changed, 532 insertions(+), 16 deletions(-)
+ 7 files changed, 644 insertions(+), 31 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
 
 diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt b/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
@@ -68,7 +69,7 @@ index de0c6d1d3f..40eaa395bb 100644
      )
  }
 diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
-index fd31f4d2bc..357a666656 100644
+index fd31f4d2bc..3e9b698273 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
 +++ b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
 @@ -20,17 +20,21 @@ import java.util.concurrent.CopyOnWriteArraySet
@@ -95,7 +96,7 @@ index fd31f4d2bc..357a666656 100644
      private val NETWORK_RETRY_MS = longArrayOf(60_000L, 5 * 60_000L, 15 * 60_000L, 60 * 60_000L)
      // a dropped connection (network switch, doze) usually recovers within seconds
      private val QUICK_RETRY_MS = longArrayOf(2_000L, 5_000L, 15_000L)
-@@ -50,10 +54,11 @@ object TeleUpdater {
+@@ -50,10 +54,12 @@ object TeleUpdater {
      var status = Status(State.DISABLED)
          private set
  
@@ -104,11 +105,12 @@ index fd31f4d2bc..357a666656 100644
      private var readyFile: File? = null
 +    private var pendingRelease: Release? = null
      private var networkFailures = 0
++    @Volatile
 +    private var promptedTag: String? = null
  
      private fun updatesDir(): File = File(ApplicationLoader.applicationContext.filesDir, "cache/tele_update")
  
-@@ -94,13 +99,87 @@ object TeleUpdater {
+@@ -94,13 +100,89 @@ object TeleUpdater {
      }
  
      @JvmStatic
@@ -190,15 +192,17 @@ index fd31f4d2bc..357a666656 100644
 +    fun onLaunchResume() {
 +        val s = status
 +        if ((s.state == State.AVAILABLE || s.state == State.READY) && TeleConfig.AUTO_UPDATE.value && shouldPrompt(s.tag)) {
-+            promptedTag = s.tag
-+            tele.ui.TeleUpdateSheet.showIfPossible()
++            // mark prompted only when the sheet actually appeared, so a missed chance can retry on the next resume
++            if (tele.ui.TeleUpdateSheet.showIfPossible()) {
++                promptedTag = s.tag
++            }
 +        }
 +    }
 +
      // hands the downloaded apk to the system installer, which asks for "Install unknown apps" when needed
      @JvmStatic
      fun install(activity: Activity?): Boolean {
-@@ -109,18 +188,21 @@ object TeleUpdater {
+@@ -109,18 +191,21 @@ object TeleUpdater {
          return AndroidUtilities.openForView(file, file.name, APK_MIME, activity, null, false)
      }
  
@@ -222,7 +226,17 @@ index fd31f4d2bc..357a666656 100644
          val fragment = org.telegram.ui.LaunchActivity.getSafeLastFragment()
          if (fragment != null) {
              fragment.presentFragment(tele.ui.settings.TeleSettingsActivity(tele.ui.settings.TeleSettingsActivity.MODE_UPDATES))
-@@ -143,7 +225,7 @@ object TeleUpdater {
+@@ -138,12 +223,17 @@ object TeleUpdater {
+     fun removeListener(listener: Runnable) {
+         listeners.remove(listener)
+     }
++    // pokes every listener without a status change, the debug preview drives the bar this way
++    @JvmStatic
++    fun refreshListeners() {
++        AndroidUtilities.runOnUIThread { listeners.forEach(Runnable::run) }
++    }
+ 
+     private fun publish(value: Status) {
          if (value == status) return
          status = value
          AndroidUtilities.runOnUIThread { listeners.forEach(Runnable::run) }
@@ -231,7 +245,7 @@ index fd31f4d2bc..357a666656 100644
      }
  
      private fun schedule(delay: Long) {
-@@ -153,7 +235,7 @@ object TeleUpdater {
+@@ -153,7 +243,7 @@ object TeleUpdater {
          }
      }
  
@@ -240,7 +254,7 @@ index fd31f4d2bc..357a666656 100644
          val state = status.state
          if (state == State.DISABLED || state == State.READY || busy) return
          busy = true
-@@ -169,6 +251,7 @@ object TeleUpdater {
+@@ -169,6 +259,7 @@ object TeleUpdater {
              if (release == null) {
                  fail(TeleLowercase.lc("Malformed feed"))
              } else if (!release.newer) {
@@ -248,7 +262,7 @@ index fd31f4d2bc..357a666656 100644
                  updatesDir().listFiles()?.forEach(File::delete)
                  finish(Status(State.LATEST))
              } else {
-@@ -177,12 +260,25 @@ object TeleUpdater {
+@@ -177,12 +268,23 @@ object TeleUpdater {
                      fail(TeleLowercase.lc("Malformed feed"))
                      return
                  }
@@ -261,8 +275,7 @@ index fd31f4d2bc..357a666656 100644
 +                    val size = target.length()
 +                    finish(Status(State.READY, release.tag, size, size))
 +                    if (manual || (TeleConfig.AUTO_UPDATE.value && shouldPrompt(release.tag))) {
-+                        promptedTag = release.tag
-+                        AndroidUtilities.runOnUIThread { tele.ui.TeleUpdateSheet.showIfPossible() }
++                        AndroidUtilities.runOnUIThread { if (tele.ui.TeleUpdateSheet.showIfPossible()) promptedTag = release.tag }
 +                    }
 +                } else if (autoDownload) {
                      download(release, target)
@@ -270,13 +283,12 @@ index fd31f4d2bc..357a666656 100644
 +                    val size = if (release.size > 0L) release.size else headSize(release.url)
 +                    finish(Status(State.AVAILABLE, release.tag, 0L, size))
 +                    if (manual || (TeleConfig.AUTO_UPDATE.value && shouldPrompt(release.tag))) {
-+                        promptedTag = release.tag
-+                        AndroidUtilities.runOnUIThread { tele.ui.TeleUpdateSheet.showIfPossible() }
++                        AndroidUtilities.runOnUIThread { if (tele.ui.TeleUpdateSheet.showIfPossible()) promptedTag = release.tag }
 +                    }
                  }
              }
          } catch (e: HttpStatusException) {
-@@ -196,6 +292,22 @@ object TeleUpdater {
+@@ -196,6 +298,22 @@ object TeleUpdater {
          }
      }
  
@@ -299,7 +311,7 @@ index fd31f4d2bc..357a666656 100644
      private fun parse(text: String): Release? {
          val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
          val tag = o.optString("tag")
-@@ -203,12 +315,13 @@ object TeleUpdater {
+@@ -203,12 +321,13 @@ object TeleUpdater {
          val counter = (o.opt("counter") as? Number)?.toLong() ?: return null
          val url = o.optString("url")
          val sha = o.optString("apk_sha256").lowercase()
@@ -314,7 +326,7 @@ index fd31f4d2bc..357a666656 100644
      }
  
      private fun download(release: Release, target: File) {
-@@ -246,7 +359,8 @@ object TeleUpdater {
+@@ -246,7 +365,8 @@ object TeleUpdater {
              return
          }
          readyFile = target
@@ -324,7 +336,7 @@ index fd31f4d2bc..357a666656 100644
      }
  
      // writes into the file, appending when the server honors the range header
-@@ -409,6 +523,7 @@ object TeleUpdater {
+@@ -409,6 +529,7 @@ object TeleUpdater {
              State.IDLE -> TeleLowercase.lc("Not checked yet.")
              State.CHECKING -> TeleLowercase.lc("Checking for updates...")
              State.LATEST -> TeleLowercase.lc("You have the latest build.")
@@ -332,12 +344,146 @@ index fd31f4d2bc..357a666656 100644
              State.DOWNLOADING -> if (s.total > 0) TeleLowercase.lc("Downloading ") + s.tag + ": ${s.ready * 100 / s.total}%" else TeleLowercase.lc("Downloading ") + s.tag + "..."
              State.READY -> s.tag + TeleLowercase.lc(" is ready, install to update.")
              State.FAILED -> TeleLowercase.lc("Update failed: ") + s.error
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleUpdateLayout.kt b/TMessagesProj/src/main/java/tele/ui/TeleUpdateLayout.kt
+index a33ff93b0e..36ef1f4d6d 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleUpdateLayout.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleUpdateLayout.kt
+@@ -6,6 +6,7 @@ import android.view.Gravity
+ import android.view.View
+ import android.view.ViewGroup
+ import android.widget.FrameLayout
++import android.widget.TextView
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.AndroidUtilities.dp
+ import org.telegram.ui.ActionBar.Theme
+@@ -18,10 +19,13 @@ import org.telegram.ui.IUpdateLayout
+ import tele.helpers.TeleUpdater
+ import tele.helpers.TeleLowercase
+ 
+-// the bottom "update" bar of the main tabs, like the stock standalone one: shown once a tele update is downloaded
++// the bottom update bar of the main tabs, like the stock standalone one: progress while downloading, then install
+ class TeleUpdateLayout(private val activity: Activity, private val container: ViewGroup?) : IUpdateLayout(activity, container) {
+     private var layout: FrameLayout? = null
+     private var icon: RadialProgress2? = null
++    private var textView: AnimatedTextView? = null
++    private var sizeView: TextView? = null
++    private var lastText: String? = null
+ 
+     init {
+         TeleUpdater.addListener(Listener(this))
+@@ -43,7 +47,15 @@ class TeleUpdateLayout(private val activity: Activity, private val container: Vi
+         bar.translationY = dp(44f).toFloat()
+         bar.background = Theme.getSelectorDrawable(0x40ffffff, false)
+         container.addView(bar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 44, Gravity.LEFT or Gravity.BOTTOM))
+-        bar.setOnClickListener { TeleUpdater.install(activity) }
++        bar.setOnClickListener {
++            if (previewProvider != null) {
++                TeleUpdateSheet.showPreviewResume(activity)
++            } else if (TeleUpdater.isReady()) {
++                TeleUpdater.install(activity)
++            } else if (TeleUpdater.isDownloading()) {
++                TeleUpdateSheet.show(activity)
++            }
++        }
+         val text = object : AnimatedTextView(activity, true, true, true) {
+             override fun onDraw(canvas: Canvas) {
+                 canvas.save()
+@@ -60,6 +72,16 @@ class TeleUpdateLayout(private val activity: Activity, private val container: Vi
+         text.setGravity(Gravity.CENTER)
+         text.setText(TeleLowercase.lc("Update tele"), false)
+         bar.addView(text, LayoutHelper.createFrameMatchParent())
++        textView = text
++        val size = TextView(activity).apply {
++            setTextSize(dp(15f).toFloat())
++            typeface = AndroidUtilities.bold()
++            setTextColor(0xffffffff.toInt())
++            gravity = Gravity.CENTER_VERTICAL or Gravity.RIGHT
++            visibility = View.GONE
++        }
++        bar.addView(size, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT.toFloat(), LayoutHelper.MATCH_PARENT.toFloat(), Gravity.RIGHT or Gravity.CENTER_VERTICAL, 0f, 0f, 16f, 0f))
++        sizeView = size
+         icon = RadialProgress2(text).apply {
+             setColors(0xffffffff.toInt(), 0xffffffff.toInt(), Theme.getColor(Theme.key_featuredStickers_addButton), Theme.getColor(Theme.key_featuredStickers_addButton))
+             setProgressRect(0, 0, dp(22f), dp(22f))
+@@ -70,27 +92,59 @@ class TeleUpdateLayout(private val activity: Activity, private val container: Vi
+         layout = bar
+     }
+ 
++    private fun effectiveStatus(): TeleUpdater.Status = previewProvider?.invoke() ?: TeleUpdater.status
++
+     override fun updateAppUpdateViews(currentAccount: Int, animated: Boolean) {
+         if (container == null) return
+-        if (TeleUpdater.isReady()) {
+-            createUpdateUI(currentAccount)
+-            val bar = layout ?: return
+-            if (bar.tag != null) return
+-            bar.visibility = View.VISIBLE
+-            bar.tag = 1
+-            if (animated) {
+-                bar.animate().translationY(0f).setInterpolator(CubicBezierInterpolator.EASE_OUT).setListener(null).setDuration(180).start()
+-            } else {
+-                bar.translationY = 0f
+-            }
+-            container.requestLayout()
+-        } else {
++        val s = effectiveStatus()
++        val downloading = s.state == TeleUpdater.State.DOWNLOADING
++        val ready = s.state == TeleUpdater.State.READY
++        if (!downloading && !ready) {
+             val bar = layout ?: return
+             if (bar.tag == null) return
+             bar.tag = null
++            lastText = null
+             bar.translationY = dp(44f).toFloat()
+             bar.visibility = View.INVISIBLE
+             container.requestLayout()
++            return
++        }
++        createUpdateUI(currentAccount)
++        val bar = layout ?: return
++        val pct = if (downloading && s.total > 0L) (s.ready * 100L / s.total).coerceIn(0L, 100L) else -1L
++        val text = if (downloading) {
++            if (pct >= 0L) "${TeleLowercase.lc("Downloading")}... $pct%" else "${TeleLowercase.lc("Downloading")}..."
++        } else {
++            TeleLowercase.lc("Update tele")
++        }
++        if (text != lastText) {
++            lastText = text
++            textView?.setText(text, false)
++            icon?.setIcon(if (downloading) MediaActionDrawable.ICON_DOWNLOAD else MediaActionDrawable.ICON_UPDATE, true, false)
++            icon?.setProgress(if (pct >= 0L) pct / 100f else 0f, false)
++        }
++        val sizeText = if (downloading && s.total > 0L) AndroidUtilities.formatFileSize(s.total) else null
++        if (sizeView?.text?.toString() != sizeText) {
++            sizeView?.text = sizeText ?: ""
++        }
++        sizeView?.visibility = if (sizeText != null) View.VISIBLE else View.GONE
++        if (bar.tag != null) return
++        bar.visibility = View.VISIBLE
++        bar.tag = 1
++        if (animated) {
++            bar.animate().translationY(0f).setInterpolator(CubicBezierInterpolator.EASE_OUT).setListener(null).setDuration(180).start()
++        } else {
++            bar.translationY = 0f
++        }
++        container.requestLayout()
++    }
++
++    companion object {
++        // the debug preview drives the bar with a simulated status instead of the real updater
++        var previewProvider: (() -> TeleUpdater.Status)? = null
++
++        fun refreshPreviews() {
++            TeleUpdater.refreshListeners()
+         }
+     }
+ }
 diff --git a/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
 new file mode 100644
-index 0000000000..5b669bcd2d
+index 0000000000..3b294bd3fd
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/tele/ui/TeleUpdateSheet.kt
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,407 @@
 +package tele.ui
 +
 +import android.app.Activity
@@ -380,10 +526,6 @@ index 0000000000..5b669bcd2d
 +    private val laterView: TextView
 +    private var downloadStartedHere = false
 +    private var installTriggered = false
-+    private var previewState = TeleUpdater.State.AVAILABLE
-+    private var previewReady = 0L
-+    private val previewTotal = 97_307_853L
-+    private var previewTicker: Runnable? = null
 +
 +    private val listener = Runnable { sync() }
 +
@@ -440,7 +582,10 @@ index 0000000000..5b669bcd2d
 +        actionButton.setOnClickListener {
 +            if (preview) {
 +                when (previewState) {
-+                    TeleUpdater.State.READY -> dismiss()
++                    TeleUpdater.State.READY -> {
++                        finishPreview()
++                        dismiss()
++                    }
 +                    TeleUpdater.State.DOWNLOADING -> Unit
 +                    else -> startPreviewDownload()
 +                }
@@ -494,8 +639,6 @@ index 0000000000..5b669bcd2d
 +    }
 +
 +    override fun dismissInternal() {
-+        previewTicker?.let { AndroidUtilities.cancelRunOnUIThread(it) }
-+        previewTicker = null
 +        if (!preview) {
 +            TeleUpdater.removeListener(listener)
 +        }
@@ -508,31 +651,29 @@ index 0000000000..5b669bcd2d
 +    private fun startPreviewDownload() {
 +        previewState = TeleUpdater.State.DOWNLOADING
 +        previewReady = 0L
++        TeleUpdateLayout.previewProvider = { previewStatus() }
 +        sync()
++        TeleUpdateLayout.refreshPreviews()
++        if (previewTicker != null) return
++        // keeps running after the sheet is dismissed so the bottom bar keeps moving
 +        val tick = object : Runnable {
 +            override fun run() {
-+                if (!isShowing) return
-+                previewReady = (previewReady + previewTotal / 20L).coerceAtMost(previewTotal)
-+                if (previewReady >= previewTotal) {
++                previewReady = (previewReady + PREVIEW_TOTAL / 20L).coerceAtMost(PREVIEW_TOTAL)
++                if (previewReady >= PREVIEW_TOTAL) {
 +                    previewState = TeleUpdater.State.READY
 +                    previewTicker = null
-+                    sync()
 +                } else {
-+                    sync()
-+                    AndroidUtilities.runOnUIThread(this, 100L)
++                    AndroidUtilities.runOnUIThread(this, 500L)
 +                }
++                active?.get()?.sync()
++                TeleUpdateLayout.refreshPreviews()
 +            }
 +        }
 +        previewTicker = tick
-+        AndroidUtilities.runOnUIThread(tick, 100L)
++        AndroidUtilities.runOnUIThread(tick, 500L)
 +    }
 +
-+    private fun currentStatus(): TeleUpdater.Status = if (preview) {
-+        val tag = "v${org.telegram.messenger.BuildVars.BUILD_VERSION_STRING}-tele.99"
-+        TeleUpdater.Status(previewState, tag, previewReady, previewTotal)
-+    } else {
-+        TeleUpdater.status
-+    }
++    private fun currentStatus(): TeleUpdater.Status = if (preview) previewStatus() else TeleUpdater.status
 +
 +    private fun sync() {
 +        val s = currentStatus()
@@ -679,32 +820,74 @@ index 0000000000..5b669bcd2d
 +
 +        private var active: WeakReference<TeleUpdateSheet>? = null
 +
++        private var previewState = TeleUpdater.State.AVAILABLE
++        private var previewReady = 0L
++        private const val PREVIEW_TOTAL = 97_307_853L
++        private var previewTicker: Runnable? = null
++
++        private fun previewStatus(): TeleUpdater.Status {
++            val tag = "v${org.telegram.messenger.BuildVars.BUILD_VERSION_STRING}-tele.99"
++            return TeleUpdater.Status(previewState, tag, previewReady, PREVIEW_TOTAL)
++        }
++
++        private fun resetPreview() {
++            previewTicker?.let { AndroidUtilities.cancelRunOnUIThread(it) }
++            previewTicker = null
++            previewState = TeleUpdater.State.AVAILABLE
++            previewReady = 0L
++            TeleUpdateLayout.previewProvider = { previewStatus() }
++            TeleUpdater.refreshListeners()
++        }
++
++        private fun finishPreview() {
++            previewTicker?.let { AndroidUtilities.cancelRunOnUIThread(it) }
++            previewTicker = null
++            TeleUpdateLayout.previewProvider = null
++            TeleUpdater.refreshListeners()
++        }
++
 +        @JvmStatic
-+        fun show(activity: Activity?) {
-+            if (activity == null || activity.isFinishing || activity.isDestroyed) return
++        fun show(activity: Activity?): Boolean {
++            if (activity == null || activity.isFinishing || activity.isDestroyed) return false
 +            val current = active?.get()
 +            if (current != null && current.isShowing) {
 +                current.sync()
-+                return
++                return true
 +            }
 +            val sheet = TeleUpdateSheet(activity)
 +            active = WeakReference(sheet)
 +            sheet.show()
++            return true
 +        }
 +
 +        @JvmStatic
 +        fun showPreview(activity: Activity?) {
 +            if (activity == null || activity.isFinishing || activity.isDestroyed) return
++            resetPreview()
 +            active?.get()?.dismiss()
 +            val sheet = TeleUpdateSheet(activity, true)
 +            active = WeakReference(sheet)
 +            sheet.show()
 +        }
 +
++        // reopens the running preview after it was dismissed into the bottom bar
 +        @JvmStatic
-+        fun showIfPossible() {
-+            val activity = LaunchActivity.getSafeLastFragment()?.parentActivity ?: return
-+            show(activity)
++        fun showPreviewResume(activity: Activity?) {
++            if (activity == null || activity.isFinishing || activity.isDestroyed) return
++            val current = active?.get()
++            if (current != null && current.isShowing) {
++                current.sync()
++                return
++            }
++            val sheet = TeleUpdateSheet(activity, true)
++            active = WeakReference(sheet)
++            sheet.show()
++        }
++
++        @JvmStatic
++        fun showIfPossible(): Boolean {
++            val activity = LaunchActivity.getSafeLastFragment()?.parentActivity ?: return false
++            return show(activity)
 +        }
 +    }
 +}
