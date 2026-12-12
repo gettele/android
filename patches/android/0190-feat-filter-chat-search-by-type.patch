@@ -4,20 +4,29 @@ Date: Sun, 25 Oct 2026 08:53:16 +0300
 Subject: [PATCH] feat: filter chat search by type
 
 ---
- .../messenger/MediaDataController.java        |   4 +-
+ .../messenger/MediaDataController.java        |   6 +-
  .../java/org/telegram/ui/ChatActivity.java    |   4 +
  .../src/main/java/tele/TeleConfig.kt          |   2 +
  TMessagesProj/src/main/java/tele/TeleHooks.kt |   2 +-
- .../src/main/java/tele/helpers/ChatSearch.kt  | 330 +++++++++++++++++-
+ .../src/main/java/tele/helpers/ChatSearch.kt  | 387 +++++++++++++++++-
  .../main/java/tele/ui/settings/TeleSearch.kt  |   3 +
  .../tele/ui/settings/TeleSettingsActivity.kt  |   2 +
  .../src/main/res/values/strings_tele.xml      |  10 +
- 8 files changed, 340 insertions(+), 17 deletions(-)
+ 8 files changed, 392 insertions(+), 24 deletions(-)
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
-index 038707954d..4a7c74f07e 100644
+index 038707954d..9031ca67a5 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MediaDataController.java
+@@ -3902,7 +3902,7 @@ public class MediaDataController extends BaseController {
+                     loadingMoreSearchMessages = false;
+                     return;
+                 } else {
+-                    if (tele.helpers.ChatSearch.more(currentAccount, guid)) {
++                    if (tele.helpers.ChatSearch.more(currentAccount, guid, jumpToMessage)) {
+                         lastReturnedNum--;
+                         loadingMoreSearchMessages = false;
+                         return;
 @@ -3987,7 +3987,7 @@ public class MediaDataController extends BaseController {
                      req.saved_reaction.add(reaction.toTLReaction());
                      req.flags |= 8;
@@ -37,7 +46,7 @@ index 038707954d..4a7c74f07e 100644
          long queryWithDialogFinal = queryWithDialog;
          String finalQuery = query;
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index eac247c907..d22a57b8ea 100644
+index 35958be94c..ee9c102655 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -1911,6 +1911,10 @@ public class ChatActivity extends BaseFragment implements
@@ -78,7 +87,7 @@ index ce4cbf00e2..f6e4bb7afc 100644
          }
      }
 diff --git a/TMessagesProj/src/main/java/tele/helpers/ChatSearch.kt b/TMessagesProj/src/main/java/tele/helpers/ChatSearch.kt
-index b18faaf898..1f506dc5ba 100644
+index b18faaf898..f03b9ad75a 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/ChatSearch.kt
 +++ b/TMessagesProj/src/main/java/tele/helpers/ChatSearch.kt
 @@ -32,6 +32,10 @@ import java.lang.ref.WeakReference
@@ -103,18 +112,20 @@ index b18faaf898..1f506dc5ba 100644
  
      private val queue by lazy { DispatchQueue("teleChatSearch") }
      private val sessions = ConcurrentHashMap<Long, WeakReference<Session>>()
-@@ -70,6 +78,11 @@ object ChatSearch {
-     @JvmStatic
-     fun more(account: Int, guid: Int): Boolean = session(account, guid)?.loadMore() ?: false
+@@ -68,7 +76,12 @@ object ChatSearch {
  
+     // the stock navigation ran past the last hit: a local search loads older messages itself, never asks the server
+     @JvmStatic
+-    fun more(account: Int, guid: Int): Boolean = session(account, guid)?.loadMore() ?: false
++    fun more(account: Int, guid: Int, jump: Boolean): Boolean = session(account, guid)?.loadMore(jump) ?: false
++
 +    // the filter of the stock request; the empty one while the type chips are off
 +    @JvmStatic
 +    fun filter(account: Int, guid: Int): TLRPC.MessagesFilter =
 +        session(account, guid)?.filter() ?: TLRPC.TL_inputMessagesFilterEmpty()
-+
+ 
      @JvmStatic
      fun onToggled() {
-         val it = sessions.entries.iterator()
 @@ -117,7 +130,44 @@ object ChatSearch {
  
      private enum class State { IDLE, OK, INVALID, SLOW }
@@ -161,8 +172,11 @@ index b18faaf898..1f506dc5ba 100644
  
      private class ChipRow(context: Context, private val resources: Theme.ResourcesProvider?) : HorizontalScrollView(context) {
          private val box = LinearLayout(context)
-@@ -193,6 +243,8 @@ object ChatSearch {
+@@ -191,13 +241,17 @@ object ChatSearch {
+         private var hits: List<Hit> = emptyList()
+         private var generation = 0
          private var pendingOlder = false
++        private var pendingJump = false
          private var pendingFrom = 0
          private var olderBudget = 0
 +        private var type: Type? = null
@@ -170,7 +184,13 @@ index b18faaf898..1f506dc5ba 100644
  
          private val typed = Runnable { runRegex(jump = true, keep = false) }
          private val rescan = Runnable { runRegex(jump = false, keep = true) }
-@@ -217,14 +269,21 @@ object ChatSearch {
+         private val olderTimeout = Runnable {
+             pendingOlder = false
++            pendingJump = false
+             runRegex(jump = false, keep = true)
+         }
+ 
+@@ -217,14 +271,21 @@ object ChatSearch {
              if (TeleConfig.REGEX_SEARCH.value) {
                  list.add(Chip(CHIP_REGEX, ".*", LocaleController.getString(R.string.TeleRegexChip)))
              }
@@ -194,7 +214,7 @@ index b18faaf898..1f506dc5ba 100644
          }
  
          // shown together with the stock bottom bar of the search, hidden for hashtag queries which are a different search
-@@ -248,12 +307,17 @@ object ChatSearch {
+@@ -248,12 +309,17 @@ object ChatSearch {
                  regexOn = false
                  leaveRegex()
              }
@@ -212,7 +232,7 @@ index b18faaf898..1f506dc5ba 100644
              token.value = ++generation
              cache.clear()
              panel.removeView(row)
-@@ -263,6 +327,8 @@ object ChatSearch {
+@@ -263,6 +329,8 @@ object ChatSearch {
          fun onCollapse() {
              cancelTimers()
              token.value = ++generation
@@ -221,7 +241,15 @@ index b18faaf898..1f506dc5ba 100644
              regexOn = false
              query = ""
              hashtag = false
-@@ -278,19 +344,32 @@ object ChatSearch {
+@@ -270,6 +338,7 @@ object ChatSearch {
+             mode = Mode.NONE
+             hits = emptyList()
+             pendingOlder = false
++            pendingJump = false
+             cache.clear()
+             row.signature = ""
+             syncPanel()
+@@ -278,19 +347,32 @@ object ChatSearch {
          // true when the search was answered here, so the stock request is skipped
          fun onSearchPressed(text: String): Boolean {
              query = text
@@ -263,7 +291,7 @@ index b18faaf898..1f506dc5ba 100644
          }
  
          fun onTextChanged(text: String) {
-@@ -322,7 +401,17 @@ object ChatSearch {
+@@ -322,7 +404,17 @@ object ChatSearch {
          }
  
          fun countText(index: Int, count: Int, list: Boolean): CharSequence? {
@@ -282,7 +310,7 @@ index b18faaf898..1f506dc5ba 100644
              return when {
                  state == State.INVALID -> LocaleController.getString(R.string.TeleRegexInvalid)
                  state == State.SLOW -> LocaleController.getString(R.string.TeleRegexSlow)
-@@ -343,6 +432,10 @@ object ChatSearch {
+@@ -343,6 +435,10 @@ object ChatSearch {
          private fun toggleRegex() {
              regexOn = !regexOn
              hashtag = false
@@ -293,21 +321,88 @@ index b18faaf898..1f506dc5ba 100644
              syncPanel()
              if (regexOn) runRegex(jump = true, keep = false) else leaveRegex()
          }
-@@ -510,7 +603,12 @@ object ChatSearch {
+@@ -356,6 +452,7 @@ object ChatSearch {
+             hits = emptyList()
+             state = State.IDLE
+             pendingOlder = false
++            pendingJump = false
+             if (was || query.isNotEmpty()) activity.tele_runSearch(query, query.isEmpty())
          }
  
-         internal fun loadMore(): Boolean {
+@@ -376,6 +473,7 @@ object ChatSearch {
+             mode = Mode.NONE
+             hits = emptyList()
+             pendingOlder = false
++            pendingJump = false
+             activity.tele_runSearch(query, true)
+         }
+ 
+@@ -391,6 +489,7 @@ object ChatSearch {
+                 mode = Mode.NONE
+                 hits = emptyList()
+                 pendingOlder = false
++                pendingJump = false
+                 activity.tele_runSearch(query, true)
+                 return
+             }
+@@ -484,11 +583,15 @@ object ChatSearch {
+             if (pendingOlder) {
+                 val at = hits.indexOfFirst { it.message.id == pendingFrom }
+                 if (at >= 0 && at + 1 < hits.size) {
+-                    index = at + 1
+-                    go = true
++                    if (pendingJump) {
++                        index = at + 1
++                        go = true
++                    }
+                     pendingOlder = false
++                    pendingJump = false
+                 } else if (at < 0) {
+                     pendingOlder = false
++                    pendingJump = false
+                 } else {
+                     when (activity.tele_olderState()) {
+                         1 -> if (olderBudget > 0) {
+@@ -496,8 +599,12 @@ object ChatSearch {
+                             activity.tele_loadOlder()
+                         } else {
+                             pendingOlder = false
++                            pendingJump = false
++                        }
++                        0 -> {
++                            pendingOlder = false
++                            pendingJump = false
+                         }
+-                        0 -> pendingOlder = false
+                     }
+                 }
+             }
+@@ -509,12 +616,21 @@ object ChatSearch {
+             mdc.tele_portResults(guid, dialogId, quote, ArrayList(hits.map { it.message }), index, hits.size, reached, go)
+         }
+ 
+-        internal fun loadMore(): Boolean {
 -            if (released || mode != Mode.REGEX) return false
+-            if (pendingOlder) return true
++        internal fun loadMore(jump: Boolean): Boolean {
 +            if (released) return false
 +            if (mode == Mode.COMBO) {
-+                combo?.more()
++                combo?.more(jump)
 +                return true
 +            }
 +            if (mode != Mode.REGEX) return false
-             if (pendingOlder) return true
++            if (pendingOlder) {
++                if (jump) pendingJump = true
++                return true
++            }
              val older = activity.tele_olderState()
              if (older == 0) return true
-@@ -526,5 +624,209 @@ object ChatSearch {
+             pendingOlder = true
++            pendingJump = jump
+             pendingFrom = currentMessageId()
+             olderBudget = OLDER_PAGES
+             if (older == 1) {
+@@ -526,5 +642,236 @@ object ChatSearch {
              activity.tele_refreshSearchCount()
              return true
          }
@@ -372,7 +467,9 @@ index b18faaf898..1f506dc5ba 100644
 +            private var cancelled = false
 +            private var busy = true
 +            private var first = true
++            private var jumpOnFinish = true
 +            private var firstNew = 0
++            private var batchOffsetStart = 0
 +            private val found = ArrayList<MessageObject>()
 +            private val ids = HashSet<Int>()
 +
@@ -482,12 +579,25 @@ index b18faaf898..1f506dc5ba 100644
 +            }
 +
 +            private fun finish() {
-+                busy = false
 +                mode = Mode.COMBO
-+                // the first batch moves to its first hit, a later one to the first hit it added
-+                val index = if (first) 0 else firstNew
++                val go = jumpOnFinish
++                // an arrow jump that scanned a whole batch without a new hit keeps scanning instead of re-jumping to the last loaded hit
++                if (!full && (go || first) && found.size == firstNew && offsetId != batchOffsetStart) {
++                    jumpOnFinish = go
++                    pages = 0
++                    batch = 0
++                    batchOffsetStart = offsetId
++                    next()
++                    return
++                }
++                busy = false
++                jumpOnFinish = false
++                val noNew = !first && firstNew >= found.size
++                val effectiveGo = go && !noNew
++                // first batch moves to its first hit; later batches move only when arrow navigation asked to jump
++                val index = if (first) 0 else if (effectiveGo) firstNew else mdc.searchPosition
 +                first = false
-+                mdc.tele_portResults(guid, dialogId, query, ArrayList(found), index, found.size, full, true)
++                mdc.tele_portResults(guid, dialogId, query, ArrayList(found), index, found.size, full || (noNew && offsetId == batchOffsetStart), effectiveGo)
 +            }
 +
 +            private fun failed() {
@@ -499,12 +609,24 @@ index b18faaf898..1f506dc5ba 100644
 +                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.chatSearchResultsAvailable, guid, 0, 0, 0L, 0, -1, false)
 +            }
 +
-+            fun more() {
-+                if (cancelled || busy || full) return
++            fun more(jump: Boolean) {
++                if (cancelled || full) return
++                if (busy) {
++                    if (jump) {
++                        jumpOnFinish = true
++                        NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.chatSearchResultsLoading, guid)
++                    }
++                    return
++                }
 +                busy = true
++                jumpOnFinish = jump
++                if (jump) {
++                    NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.chatSearchResultsLoading, guid)
++                }
 +                pages = 0
 +                batch = 0
 +                firstNew = found.size
++                batchOffsetStart = offsetId
 +                next()
 +            }
 +
