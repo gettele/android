@@ -14,47 +14,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
-from changelog import PATCH, android_url, base_version, grouped, patch_url, section_title
-
-
-PAGE_SLUGS = {
-    'interface': 'interface',
-    'chats': 'chats',
-    'messages': 'messages',
-    'sending': 'sending',
-    'notifications': 'notifications',
-    'menus': 'menus',
-    'privacy': 'privacy',
-    'profiles': 'profiles',
-    'profiles and ids': 'profiles',
-    'bots': 'bots',
-    'debug': 'debug',
-    'money': 'money',
-    'server': 'server',
-    'backup': 'backup',
-    'updates': 'updates',
-    "what's new": 'new',
-}
-
-
-def setting_url(item):
-    options = item.get('options') or []
-    if options:
-        return f'tg://settings/tele?highlight={quote(options[0], safe="")}'
-    where = (item.get('where') or '').strip()
-    if not where:
-        return None
-    parts = [part.strip().lower() for part in where.split('→')]
-    if parts and parts[0] == 'settings':
-        parts = parts[1:]
-    if not parts or parts[0] != 'tele':
-        return None
-    if len(parts) == 1:
-        return 'tg://settings/tele'
-    slug = PAGE_SLUGS.get(parts[1])
-    if slug:
-        return f'tg://settings/tele/{slug}'
-    return 'tg://settings/tele'
+from changelog import base_version, grouped, section_title
 
 
 def escape(text):
@@ -62,23 +22,8 @@ def escape(text):
     return text.replace('<', '&#60;')
 
 
-def item_line(item, repo, revision):
-    links = [f'[{escape(android_id)}]({android_url(repo, revision, android_id)})'
-             for android_id in item.get('android_ids', [])]
-    for name in item.get('patches', []):
-        match = PATCH.match(name)
-        number = match.group(1) if match else name
-        links.append(f'[{number}]({patch_url(repo, revision, name)})')
-    meta = list(links)
-    where = item.get('where', '')
-    if where:
-        url = setting_url(item)
-        meta.append(f'[{escape(where)}]({url})' if url else escape(where))
-    default = item.get('default', '')
-    if default:
-        meta.append(escape(default))
-    suffix = f' ({", ".join(meta)})' if meta else ''
-    return f'- {escape(item["text"])}{suffix}'
+def item_line(item):
+    return f'- {escape(item["text"])}'
 
 
 def message(changelog, repo):
@@ -86,7 +31,6 @@ def message(changelog, repo):
     version, number = tag.removeprefix('v').rsplit('-tele.', 1)
     upstream = changelog.get('upstream')
     count = changelog.get('patch_count')
-    revision = changelog.get('revision') or tag
     lines = [escape(changelog['header']), ''] if changelog.get('header') else []
     lines.append(f'## tele for android {escape(number)} · {escape(version)}')
     if count is None:
@@ -110,7 +54,7 @@ def message(changelog, repo):
         for category, items in categories:
             if category.lower() != title:
                 lines += ['', f'**{escape(category)}**', '']
-            lines += [item_line(item, repo, revision) for item in items]
+            lines += [item_line(item) for item in items]
     lines += [
         '',
         'install over your current app, or check settings → tele → updates.',

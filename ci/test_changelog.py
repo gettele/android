@@ -342,40 +342,24 @@ class AnnounceTest(Fixture):
         self.assertNotIn('### fixes', message)
         self.assertIn('<footer>#android</footer>', message)
 
-    def test_patch_links_and_header_in_the_channel(self):
-        message = announce.message(self.built([item(patches=[PATCH], default='off')]), REPO)
-        link = f'[0333](https://github.com/{REPO}/blob/abc123/patches/android/{PATCH})'
-        self.assertIn(link, message)
-        self.assertIn(f'{link}, [settings → tele](tg://settings/tele), off', message)
+    def test_channel_omits_patch_setting_and_default_metadata(self):
+        entry = item('docked media', 'sending',
+                     where='tele → sending → attach media above the field',
+                     options=['tele-docked-media'],
+                     patches=[PATCH2],
+                     android_ids=['A001', 'A002'],
+                     default='off')
+        message = announce.message(self.built([entry], revision='feature/branch'), REPO)
+        self.assertIn('- docked media\n', message)
+        self.assertNotIn('tg://settings/tele', message)
+        self.assertNotIn('attach media above the field', message)
+        self.assertNotIn('0334', message)
+        self.assertNotIn('A001', message)
+        self.assertNotIn('(off)', message)
         self.assertNotIn('all 333 patches', message)
         self.assertIn('careful, this one moves data', message)
         self.assertIn('thanks for testing', message)
         self.assertTrue(message.endswith('<footer>#android</footer>'))
-
-    def test_where_links_to_setting_deep_link(self):
-        with_option = item(where='tele → privacy → local password', options=['tele-stars-lock'], default='off')
-        with_page = item(where='tele → interface → appearance', default='always on')
-        non_tele = item(where='group members', default='always on')
-        message = announce.message(self.built([with_option, with_page, non_tele]), REPO)
-        self.assertIn('[tele → privacy → local password](tg://settings/tele?highlight=tele-stars-lock)', message)
-        self.assertIn('[tele → interface → appearance](tg://settings/tele/interface)', message)
-        self.assertIn('(group members, always on)', message)
-
-    def test_patch_links_quote_the_revision(self):
-        message = announce.message(self.built([item(patches=[PATCH])], revision='feature/branch'), REPO)
-        self.assertIn('/blob/feature%2Fbranch/patches/android/', message)
-
-    def test_android_ids_and_queue_links_share_the_revision(self):
-        entry = item(patches=[PATCH2], android_ids=['A001', 'A002'])
-        message = announce.message(self.built([entry], revision='feature/branch'), REPO)
-        for android_id in ('A001', 'A002'):
-            self.assertIn(f'[{android_id}](https://github.com/{REPO}/blob/'
-                          f'feature%2Fbranch/docs/android-patches.md#{android_id.lower()})', message)
-        self.assertIn(f'[0334](https://github.com/{REPO}/blob/feature%2Fbranch/'
-                      f'patches/android/{PATCH2})', message)
-        default = announce.message(self.built([entry], revision=''), REPO)
-        self.assertIn(f'/blob/{TAG}/docs/android-patches.md#a001', default)
-        self.assertIn(f'/blob/{TAG}/patches/android/{PATCH2}', default)
 
     def test_legacy_changelog_without_a_patch_count(self):
         legacy = {
