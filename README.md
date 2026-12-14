@@ -2,6 +2,8 @@
 
 a telegram android fork: a queue of patches applied on top of a [telegram for android](https://github.com/DrKLO/Telegram) release. it ports the features of [tele](https://github.com/nitreojs/tele), the telegram desktop fork.
 
+![tele for android](docs/screenshot.png)
+
 ## download
 
 grab the latest build from [releases](https://github.com/gettele/android/releases/latest). it's one universal apk, `tele-<tag>.apk`, for all cpu types.
