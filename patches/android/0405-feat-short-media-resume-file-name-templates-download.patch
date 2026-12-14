@@ -1,0 +1,1854 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sun, 13 Dec 2026 04:42:44 +0300
+Subject: [PATCH] feat: short media resume, file-name templates, download
+ auto-cleanup, save selected media/zip
+
+---
+ .../telegram/messenger/MediaController.java   |  14 +-
+ .../java/org/telegram/ui/ChatActivity.java    |  10 +
+ .../ui/Components/SharedMediaLayout.java      |  25 +-
+ .../java/org/telegram/ui/PhotoViewer.java     |   6 +-
+ .../src/main/java/tele/TeleConfig.kt          |  10 +
+ TMessagesProj/src/main/java/tele/TeleHooks.kt |   1 +
+ .../main/java/tele/helpers/DownloadCleanup.kt | 244 ++++++++++
+ .../main/java/tele/helpers/DownloadFolders.kt | 446 +++++++++++++++++-
+ .../main/java/tele/helpers/SaveSelected.kt    | 273 +++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  26 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  26 +
+ .../ui/settings/TeleFileTemplateEditor.kt     | 355 ++++++++++++++
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  49 ++
+ .../src/main/res/values-ru/strings_tele.xml   |   3 +
+ .../src/main/res/values-uk/strings_tele.xml   |   3 +
+ .../src/main/res/values/strings_tele.xml      |   3 +
+ 16 files changed, 1481 insertions(+), 13 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/DownloadCleanup.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/SaveSelected.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/settings/TeleFileTemplateEditor.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
+index 2fc6cf2458..bfa1f250ab 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
+@@ -4018,7 +4018,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                 }
+                 if (messageObject.isVoice()) {
+                     String name = messageObject.getFileName();
+-                    if (name != null && messageObject.getDuration() >= 5 * 60) {
++                    if (name != null && messageObject.getDuration() >= (tele.TeleConfig.SHORT_MEDIA_POSITION.getValue() ? 10 : 5 * 60)) {
+                         SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
+                         float pos = preferences.getFloat(name, -1);
+                         if (pos > 0 && pos < 0.99f) {
+@@ -4040,7 +4040,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                         FileLog.e(e);
+                     }
+                     String name = messageObject.getFileName();
+-                    if (!TextUtils.isEmpty(name) && messageObject.getDuration() >= 10 * 60) {
++                    if (!TextUtils.isEmpty(name) && messageObject.getDuration() >= (tele.TeleConfig.SHORT_MEDIA_POSITION.getValue() ? 10 : 10 * 60)) {
+                         SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
+                         float pos = preferences.getFloat(name, -1);
+                         if (pos > 0 && pos < 0.999f) {
+@@ -5686,7 +5686,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                                 FileLog.d("saving file: correcting path from " + path + " to " + (sourceFile == null ? null : sourceFile.getAbsolutePath()));
+                             }
+                             if (sourceFile != null && sourceFile.exists()) {
+-                                saveFileInternal(isMusic ? 3 : 2, sourceFile, name, chatFolder(message));
++                                saveFileInternal(isMusic ? 3 : 2, sourceFile, tele.helpers.DownloadFolders.saveName(message, name), tele.helpers.DownloadFolders.saveDir(message, name));
+                                 copiedFiles++;
+                             }
+                         }
+@@ -5707,8 +5707,9 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                             if (message.qualityToSave != null) {
+                                 document = message.qualityToSave;
+                             }
+-                            String name = FileLoader.getDocumentFileName(document);
+-                            final String chat = chatFolder(message);
++                            String origName = FileLoader.getDocumentFileName(document);
++                            String name = tele.helpers.DownloadFolders.saveName(message, origName);
++                            final String chat = tele.helpers.DownloadFolders.saveDir(message, origName);
+                             File messageDir = dir;
+                             if (chat != null) {
+                                 messageDir = new File(dir, tele.helpers.DownloadFolders.path(chat));
+@@ -5759,6 +5760,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                             }
+                             if (sourceFile.exists()) {
+                                 copyFile(sourceFile, destFile, message.getMimeType());
++                                tele.helpers.DownloadCleanup.noteDownloadedFile(destFile);
+                                 copiedFiles++;
+                             }
+                         }
+@@ -6193,6 +6195,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                             result = false;
+                         }
+                         if (result) {
++                            tele.helpers.DownloadCleanup.noteDownloadedFile(destFile);
+                             if (type == 2) {
+                                 DownloadManager downloadManager = (DownloadManager) ApplicationLoader.applicationContext.getSystemService(Context.DOWNLOAD_SERVICE);
+                                 downloadManager.addCompletedDownload(destFile.getName(), destFile.getName(), false, mime, destFile.getAbsolutePath(), destFile.length(), true);
+@@ -6462,6 +6465,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                 OutputStream outputStream = ApplicationLoader.applicationContext.getContentResolver().openOutputStream(dstUri);
+                 AndroidUtilities.copyFile(fileInputStream, outputStream);
+                 fileInputStream.close();
++                tele.helpers.DownloadCleanup.noteDownloaded(dstUri, sourceFile.length());
+             }
+             return dstUri;
+         } catch (Exception e) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index 724fd82505..5130117e04 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -1784,6 +1784,7 @@ public class ChatActivity extends BaseFragment implements
+     private final static int tele_action_for_me = 356;
+     private final static int tele_action_silent = 360;
+     private final static int tele_action_pinned_bar = 420;
++    private final static int tele_action_save_selected = 421;
+ 
+     private final static int id_chat_compose_panel = 1000;
+ 
+@@ -4078,6 +4079,13 @@ public class ChatActivity extends BaseFragment implements
+                     final ArrayList<MessageObject> tele_list = tele_selectedMessages();
+                     clearSelectionMode();
+                     tele.helpers.TeleShot.open(ChatActivity.this, tele_list, null);
++                } else if (id == tele_action_save_selected) {
++                    final ArrayList<MessageObject> tele_list = tele_selectedMessages();
++                    tele.helpers.SaveSelected.showChoice(ChatActivity.this, null, tele_list, () -> {
++                        clearSelectionMode();
++                        updatePinnedMessageView(true);
++                        updateVisibleRows();
++                    });
+                 } else if (id == tele_action_for_me) {
+                     showTeleForMeMenu();
+                 } else if (id == tele_action_hidden_words) {
+@@ -11413,6 +11421,7 @@ public class ChatActivity extends BaseFragment implements
+             }
+             actionModeViews.add(actionMode.addItemWithWidth(share, R.drawable.msg_shareout, dp(48), LocaleController.getString(R.string.ShareFile)));
+             { final View tele_shot = tele.helpers.TeleShot.addActionItem(actionMode, tele_action_shot); if (tele_shot != null) actionModeViews.add(tele_shot); }
++            { final View tele_save = tele.helpers.SaveSelected.addActionItem(actionMode, tele_action_save_selected); if (tele_save != null) actionModeViews.add(tele_save); }
+             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
+         } else {
+             actionModeViews.add(actionMode.addItemWithWidth(edit, R.drawable.msg_edit, dp(48), LocaleController.getString(R.string.Edit)));
+@@ -21584,6 +21593,7 @@ public class ChatActivity extends BaseFragment implements
+                     starItem.setIcon(hasUnfavedSelected ? R.drawable.msg_fave : R.drawable.msg_unfave);
+                 }
+                 tele.helpers.TeleShot.updateActionItem(ChatActivity.this, actionBar.createActionMode().getItem(tele_action_shot), tele_selectedMessages());
++                tele.helpers.SaveSelected.updateActionItem(actionBar.createActionMode().getItem(tele_action_save_selected), tele_selectedMessages());
+                 final int newEditVisibility = canEditMessagesCount == 1 && selectedCount == 1 ? View.VISIBLE : View.GONE;
+                 if (actionsButtonsLayout != null) {
+                     boolean allowChatActions = true;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+index 8a316bcd58..a18d89b63c 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/SharedMediaLayout.java
+@@ -757,6 +757,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     private ActionBarMenuItem tele_giftHideItem;
+     private ActionBarMenuItem tele_giftPinItem;
+     private ActionBarMenuItem tele_giftMoreItem;
++    private ActionBarMenuItem teleSaveItem;
+     private int searchItemState;
+     private Drawable pinnedHeaderShadowDrawable;
+     private boolean ignoreSearchCollapse;
+@@ -1602,6 +1603,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     private final static int tele_gift_hide = 110;
+     private final static int tele_gift_pin = 111;
+     private final static int tele_gift_more = 112;
++    private final static int tele_save_selected = 113;
+ 
+     private BaseFragment profileActivity;
+ 
+@@ -2037,6 +2039,8 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+         tele_giftPinItem.setVisibility(View.GONE);
+         tele_giftMoreItem = createActionModeItem(context, tele_gift_more, R.drawable.ic_ab_other, getString(R.string.AccDescrMoreOptions));
+         tele_giftMoreItem.setVisibility(View.GONE);
++        teleSaveItem = createActionModeItem(context, tele_save_selected, R.drawable.msg_download, getString(R.string.TeleSaveSelected));
++        teleSaveItem.setVisibility(View.GONE);
+ 
+         photoVideoAdapter = new SharedPhotoVideoAdapter(context) {
+             @Override
+@@ -5122,6 +5126,16 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     }
+ 
+     public void onActionBarItemClick(View v, int id) {
++        if (id == tele_save_selected) {
++            final ArrayList<MessageObject> tele_list = new ArrayList<>();
++            for (int a = 0; a < selectedFiles.length; a++) {
++                for (int i = 0; i < selectedFiles[a].size(); i++) {
++                    tele_list.add(selectedFiles[a].valueAt(i));
++                }
++            }
++            tele.helpers.SaveSelected.showChoice(profileActivity, v, tele_list, () -> closeActionMode(false));
++            return;
++        }
+         if (id == tele_gift_hide || id == tele_gift_pin || id == tele_gift_more) {
+             if (giftsContainer == null) {
+                 return;
+@@ -13224,6 +13238,15 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+     }
+ 
+     private void setSelectedMessagesCount(int count, boolean animated) {
++        if (teleSaveItem != null) {
++            final ArrayList<MessageObject> tele_list = new ArrayList<>();
++            for (int a = 0; a < selectedFiles.length; a++) {
++                for (int i = 0; i < selectedFiles[a].size(); i++) {
++                    tele_list.add(selectedFiles[a].valueAt(i));
++                }
++            }
++            tele.helpers.SaveSelected.updateActionItem(teleSaveItem, tele_list);
++        }
+         selectedMessagesCountTextView.setNumber(count, animated);
+         if (simpleActionBar != null) {
+             simpleActionBar.setActionModeCount(count, animated);
+@@ -13633,7 +13656,7 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
+             }
+             lastActionModeIconColor = iconColor;
+             lastActionModeSelectorColor = selectorColor;
+-            final ActionBarMenuItem[] items = new ActionBarMenuItem[] { gotoItem, forwardItem, pinItem, unpinItem, deleteItem, tele_giftHideItem, tele_giftPinItem, tele_giftMoreItem };
++            final ActionBarMenuItem[] items = new ActionBarMenuItem[] { gotoItem, forwardItem, pinItem, unpinItem, deleteItem, tele_giftHideItem, tele_giftPinItem, tele_giftMoreItem, teleSaveItem };
+             for (ActionBarMenuItem item : items) {
+                 if (item == null) continue;
+                 item.setIconColor(iconColor);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index 6b0de94884..e7f51b949f 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -10353,7 +10353,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                         }
+                         shouldSavePositionForCurrentVideoShortTerm = name;
+                     }
+-                    if (duration >= 5 * 60) {
++                    if (duration >= (tele.TeleConfig.SHORT_MEDIA_POSITION.getValue() ? 10 : 5 * 60)) {
+                         if (currentMessageObject.forceSeekTo < 0) {
+                             SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
+                             float pos = preferences.getFloat(name, -1);
+@@ -10833,7 +10833,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                         }
+                         shouldSavePositionForCurrentVideoShortTerm = name;
+                     }
+-                    if (duration >= 5 * 60) {
++                    if (duration >= (tele.TeleConfig.SHORT_MEDIA_POSITION.getValue() ? 10 : 5 * 60)) {
+                         if (currentMessageObject.forceSeekTo < 0) {
+                             SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
+                             float pos = preferences.getFloat(name, -1);
+@@ -23599,7 +23599,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                     }
+                 }
+             }
+-            if (duration >= 2 * 60) {
++            if (duration >= (tele.TeleConfig.SHORT_MEDIA_POSITION.getValue() ? 10 : 2 * 60)) {
+                 if (msg.forceSeekTo < 0) {
+                     SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("media_saved_pos", Activity.MODE_PRIVATE);
+                     float pos = preferences.getFloat(name, -1);
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index 6bb6ab74be..a29e34ad54 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -489,6 +489,16 @@ object TeleConfig {
+     @JvmField
+     val DOWNLOADS_PER_CHAT = BoolItem("downloads_per_chat", false)
+     @JvmField
++    val SHORT_MEDIA_POSITION = BoolItem("short_media_position", false)
++    @JvmField
++    val FILE_NAME_TEMPLATE = StringItem("file_name_template", "")
++    @JvmField
++    val DOWNLOADS_MAX_AGE = StringItem("downloads_max_age", "")
++    @JvmField
++    val DOWNLOADS_MAX_SIZE = StringItem("downloads_max_size", "")
++    @JvmField
++    val SAVE_SELECTED = BoolItem("save_selected", true)
++    @JvmField
+     val PROFILE_PHOTO_BACKGROUND = BoolItem("profile_photo_background", false)
+     @JvmField
+     val PROFILE_PHOTO_BACKGROUND_COLOR = BoolItem("profile_photo_background_color", false)
+diff --git a/TMessagesProj/src/main/java/tele/TeleHooks.kt b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+index c8c6c65553..80f11fefe0 100644
+--- a/TMessagesProj/src/main/java/tele/TeleHooks.kt
++++ b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+@@ -47,6 +47,7 @@ object TeleHooks {
+         tele.helpers.ObservedActivity.preload()
+         tele.helpers.TeleReduceMotion.apply()
+         tele.helpers.DeletedRetention.start()
++        tele.helpers.DownloadCleanup.start()
+         tele.helpers.TeleMentions.install()
+         tele.scripting.Scripts.init()
+         tele.helpers.MaterialTheme.init()
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DownloadCleanup.kt b/TMessagesProj/src/main/java/tele/helpers/DownloadCleanup.kt
+new file mode 100644
+index 0000000000..fae0e4b70f
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/DownloadCleanup.kt
+@@ -0,0 +1,244 @@
++package tele.helpers
++
++import android.net.Uri
++import android.os.Environment
++import android.provider.MediaStore
++import java.io.File
++import org.json.JSONArray
++import org.json.JSONObject
++import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.Utilities
++import tele.TeleConfig
++
++// 0440, Android: scoped storage has no pickable download folder to prune, so only files tele
++// saved itself while a limit was on are tracked (MediaStore uri or a file under the public
++// Telegram/ folders) and deleted oldest-first when they age out or pass the total size limit.
++// Desktop semantics: unchanged files only, permanently, oldest first.
++object DownloadCleanup {
++
++    private const val PREFS = "tele_download_cleanup"
++    private const val MAX_ENTRIES = 5000
++    private val lock = Any()
++
++    private class Entry(
++        var uri: String = "",
++        var path: String = "",
++        var size: Long = 0,
++        var modified: Long = 0,
++        var downloadedAt: Long = 0
++    )
++
++    @JvmStatic
++    fun maxAgeMs(): Long = when (TeleConfig.DOWNLOADS_MAX_AGE.value) {
++        "1", "7", "14", "30", "90" -> TeleConfig.DOWNLOADS_MAX_AGE.value.toLong() * 86400000L
++        else -> 0L
++    }
++
++    @JvmStatic
++    fun maxSizeBytes(): Long = when (TeleConfig.DOWNLOADS_MAX_SIZE.value) {
++        "1", "2", "5", "10", "20", "50" -> TeleConfig.DOWNLOADS_MAX_SIZE.value.toLong() * 1024L * 1024L * 1024L
++        else -> 0L
++    }
++
++    @JvmStatic
++    fun enabled(): Boolean = maxAgeMs() > 0 || maxSizeBytes() > 0
++
++    /** Record a MediaStore save made by tele itself; no-op while no limit is on, like the desktop. */
++    @JvmStatic
++    fun noteDownloaded(uri: Uri?, size: Long) {
++        if (!enabled() || uri == null) return
++        val modified = queryLong(uri, MediaStore.MediaColumns.DATE_MODIFIED) * 1000L
++        val path = queryString(uri, MediaStore.MediaColumns.DATA) ?: ""
++        add(Entry(uri = uri.toString(), path = path, size = size, modified = modified, downloadedAt = System.currentTimeMillis()))
++    }
++
++    /** Record a plain-file save under the public Telegram/ folders. */
++    @JvmStatic
++    fun noteDownloadedFile(file: File?) {
++        if (!enabled() || file == null || !insideTelegram(file)) return
++        add(Entry(path = file.absolutePath, size = file.length(), modified = file.lastModified(), downloadedAt = System.currentTimeMillis()))
++    }
++
++    @JvmStatic
++    fun sweepAsync() {
++        if (!enabled()) return
++        Utilities.globalQueue.postRunnable { sweep() }
++    }
++
++    @JvmStatic
++    fun start() {
++        Utilities.globalQueue.postRunnable { sweep() }
++    }
++
++    private fun add(entry: Entry) {
++        synchronized(lock) {
++            val entries = loadLocked()
++            entries.removeAll { (entry.uri.isNotEmpty() && it.uri == entry.uri) || (entry.path.isNotEmpty() && it.path == entry.path) }
++            entries.add(entry)
++            entries.sortBy { it.downloadedAt }
++            while (entries.size > MAX_ENTRIES) entries.removeAt(0)
++            saveLocked(entries)
++        }
++    }
++
++    private fun sweep() {
++        if (!enabled()) return
++        synchronized(lock) {
++            val entries = loadLocked()
++            if (entries.isEmpty()) return
++            val now = System.currentTimeMillis()
++            val maxAge = maxAgeMs()
++            val maxSize = maxSizeBytes()
++            val survivors = ArrayList<Entry>()
++            var total = 0L
++            for (entry in entries) {
++                if (!stillOurs(entry)) continue
++                if (maxAge > 0 && entry.downloadedAt <= now - maxAge) {
++                    if (!deleteEntry(entry)) survivors.add(entry)
++                } else {
++                    survivors.add(entry)
++                    total += entry.size
++                }
++            }
++            if (maxSize > 0) {
++                survivors.sortBy { it.downloadedAt }
++                val kept = ArrayList<Entry>()
++                var rest = total
++                for (entry in survivors) {
++                    if (rest > maxSize) {
++                        if (deleteEntry(entry)) {
++                            rest -= entry.size
++                            continue
++                        }
++                    }
++                    kept.add(entry)
++                }
++                survivors.clear()
++                survivors.addAll(kept)
++            }
++            saveLocked(survivors)
++        }
++    }
++
++    /** The recorded file is still the one tele saved: same size, and same mtime when known. Missing = changed. */
++    private fun stillOurs(entry: Entry): Boolean {
++        if (entry.uri.isNotEmpty()) {
++            val uri = Uri.parse(entry.uri)
++            val size = queryLong(uri, MediaStore.MediaColumns.SIZE)
++            if (size < 0) return false
++            if (size != entry.size) return false
++            if (entry.modified > 0) {
++                val modified = queryLong(uri, MediaStore.MediaColumns.DATE_MODIFIED) * 1000L
++                if (modified > 0 && Math.abs(modified - entry.modified) > 2000) return false
++            }
++            return true
++        }
++        if (entry.path.isEmpty()) return false
++        val file = File(entry.path)
++        if (!file.exists() || !insideTelegram(file)) return false
++        if (file.length() != entry.size) return false
++        if (entry.modified > 0 && Math.abs(file.lastModified() - entry.modified) > 2000) return false
++        return true
++    }
++
++    private fun deleteEntry(entry: Entry): Boolean {
++        val context = ApplicationLoader.applicationContext ?: return false
++        if (entry.uri.isNotEmpty()) {
++            return try {
++                context.contentResolver.delete(Uri.parse(entry.uri), null, null) > 0
++            } catch (e: Exception) {
++                false
++            }
++        }
++        if (entry.path.isEmpty()) return false
++        val file = File(entry.path)
++        return insideTelegram(file) && file.exists() && file.delete()
++    }
++
++    private fun insideTelegram(file: File): Boolean {
++        val path = try {
++            file.canonicalPath
++        } catch (e: Exception) {
++            file.absolutePath
++        }
++        val dirs = listOf(
++            Environment.DIRECTORY_PICTURES,
++            Environment.DIRECTORY_MOVIES,
++            Environment.DIRECTORY_DOWNLOADS,
++            Environment.DIRECTORY_MUSIC
++        )
++        val roots = listOf(
++            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).parentFile,
++            Environment.getExternalStorageDirectory()
++        )
++        for (root in roots) {
++            if (root == null) continue
++            for (dir in dirs) {
++                val prefix = File(File(root, dir), "Telegram").absolutePath + File.separator
++                if (path.startsWith(prefix)) return true
++            }
++        }
++        return false
++    }
++
++    private fun queryLong(uri: Uri, column: String): Long {
++        val context = ApplicationLoader.applicationContext ?: return -1L
++        return try {
++            context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
++                if (cursor.moveToFirst()) cursor.getLong(0) else -1L
++            } ?: -1L
++        } catch (e: Exception) {
++            -1L
++        }
++    }
++
++    private fun queryString(uri: Uri, column: String): String? {
++        val context = ApplicationLoader.applicationContext ?: return null
++        return try {
++            context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
++                if (cursor.moveToFirst()) cursor.getString(0) else null
++            }
++        } catch (e: Exception) {
++            null
++        }
++    }
++
++    private fun prefs() = ApplicationLoader.applicationContext?.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
++
++    private fun loadLocked(): ArrayList<Entry> {
++        val out = ArrayList<Entry>()
++        val raw = prefs()?.getString("entries", null) ?: return out
++        try {
++            val array = JSONArray(raw)
++            for (i in 0 until array.length()) {
++                val o = array.getJSONObject(i)
++                out.add(
++                    Entry(
++                        uri = o.optString("u"),
++                        path = o.optString("p"),
++                        size = o.optLong("s"),
++                        modified = o.optLong("m"),
++                        downloadedAt = o.optLong("t")
++                    )
++                )
++            }
++        } catch (e: Exception) {
++            out.clear()
++        }
++        return out
++    }
++
++    private fun saveLocked(entries: List<Entry>) {
++        val array = JSONArray()
++        for (entry in entries) {
++            val o = JSONObject()
++            o.put("u", entry.uri)
++            o.put("p", entry.path)
++            o.put("s", entry.size)
++            o.put("m", entry.modified)
++            o.put("t", entry.downloadedAt)
++            array.put(o)
++        }
++        prefs()?.edit()?.putString("entries", array.toString())?.apply()
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/DownloadFolders.kt b/TMessagesProj/src/main/java/tele/helpers/DownloadFolders.kt
+index cc1cf59841..546869bc03 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/DownloadFolders.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/DownloadFolders.kt
+@@ -1,18 +1,28 @@
+ package tele.helpers
+ 
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
+ import org.telegram.messenger.ContactsController
+ import org.telegram.messenger.DialogObject
++import org.telegram.messenger.FileLoader
+ import org.telegram.messenger.LocaleController
+ import org.telegram.messenger.MessageObject
+ import org.telegram.messenger.MessagesController
+ import org.telegram.messenger.R
+ import org.telegram.messenger.UserConfig
++import org.telegram.tgnet.TLRPC
+ import tele.TeleConfig
+ 
+-// per-chat subfolders of the public Telegram folders for saved media, like the desktop download folders
++// per-chat subfolders of the public Telegram folders for saved media, like the desktop download folders.
++// 0430: an optional file-name template ({chat}/{sender}/{date}/{name}/...) names and sorts the files;
++// "/" in it makes subfolders under the download folder, empty keeps Telegram's names.
+ object DownloadFolders {
+ 
+     private const val MAX_NAME = 64
++    private const val MAX_PART = 120
++    private const val MAX_LEAF = 180
++    private const val MAX_EXT = 16
+     private const val ILLEGAL = "<>:\"/\\|?*"
+     private val SPACES = Regex(" +")
+ 
+@@ -25,15 +35,443 @@ object DownloadFolders {
+         return name.ifEmpty { "chat_" + Math.abs(dialogId) }
+     }
+ 
+-    /** Same, for the chat a message belongs to. */
++    /** Same, for the chat a message belongs to; with a template on, its subfolders are appended. */
+     @JvmStatic
+-    fun folder(message: MessageObject?): String? =
+-        if (message == null) null else folder(message.currentAccount, message.getDialogId())
++    fun folder(message: MessageObject?): String? {
++        if (message == null) return null
++        val base = folder(message.currentAccount, message.getDialogId())
++        if (!hasTemplate()) return base
++        val rel = relPath(message, originalName(message)) ?: return base
++        val dir = dirOf(rel)
++        return when {
++            base != null && dir != null -> "$base/$dir"
++            base != null -> base
++            else -> dir
++        }
++    }
+ 
+     /** `Telegram` or `Telegram/<chat>` as a path under the public Pictures/Movies/Downloads/Music folder. */
+     @JvmStatic
+     fun path(chat: String?): String = if (chat == null) "Telegram" else "Telegram/$chat"
+ 
++    @JvmStatic
++    fun hasTemplate(): Boolean = TeleConfig.FILE_NAME_TEMPLATE.value.isNotEmpty()
++
++    @JvmStatic
++    fun dirOf(rel: String?): String? {
++        if (rel == null) return null
++        val slash = rel.lastIndexOf('/')
++        return if (slash > 0) rel.substring(0, slash) else null
++    }
++
++    @JvmStatic
++    fun leafOf(rel: String?): String? {
++        if (rel == null) return null
++        val slash = rel.lastIndexOf('/')
++        return if (slash >= 0) rel.substring(slash + 1) else rel
++    }
++
++    /** The name a save should use: the template leaf, or the original when no template renders. */
++    @JvmStatic
++    fun saveName(message: MessageObject?, originalName: String?): String? {
++        val leaf = leafOf(relPath(message, originalName))
++        return leaf ?: originalName
++    }
++
++    /** Compose the per-chat folder with the template subfolders for a file named [originalName]. */
++    @JvmStatic
++    fun saveDir(message: MessageObject?, originalName: String?): String? {
++        if (message == null) return null
++        val base = folder(message.currentAccount, message.getDialogId())
++        if (!hasTemplate()) return base
++        val dir = dirOf(relPath(message, originalName)) ?: return base
++        return if (base != null) "$base/$dir" else dir
++    }
++
++    /** The templated relative path `sub/folder/name.ext` for a message, or null when no template renders. */
++    @JvmStatic
++    fun relPath(message: MessageObject?, originalName: String?): String? {
++        val source = TeleConfig.FILE_NAME_TEMPLATE.value
++        if (source.isEmpty() || message == null) return null
++        return render(source, valuesOf(message, originalName))
++    }
++
++    @JvmStatic
++    fun relPath(message: MessageObject?, originalName: String?, type: String, size: Long): String? {
++        val source = TeleConfig.FILE_NAME_TEMPLATE.value
++        if (source.isEmpty() || message == null) return null
++        val base = valuesOf(message, originalName)
++        return render(source, base.copy(type = type, size = size))
++    }
++
++    /** A sample rendering for the settings editor, like the desktop preview; "" when it does not render. */
++    @JvmStatic
++    fun preview(source: String, photo: Boolean): String {
++        if (source.isEmpty()) return ""
++        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
++        val values = Values(
++            name = if (photo) "photo_$stamp" else "report",
++            extension = if (photo) "jpg" else "pdf",
++            type = if (photo) "photo" else "file",
++            chat = "Friends",
++            sender = "Alice",
++            id = "12345",
++            date = Date(),
++            size = if (photo) 128L * 1024 else 482304L
++        )
++        return render(source, values) ?: ""
++    }
++
++    @JvmStatic
++    fun isValid(source: String): Boolean = source.isEmpty() || preview(source, false).isNotEmpty() || preview(source, true).isNotEmpty()
++
++    private fun originalName(message: MessageObject): String {
++        val doc = message.getDocument() ?: return message.getFileName() ?: ""
++        return FileLoader.getDocumentFileName(doc) ?: ""
++    }
++
++    private fun typeOf(message: MessageObject): String {
++        val doc = message.getDocumentFast()
++        return when {
++            message.isSticker() || message.isAnimatedSticker() -> "sticker"
++            message.isVoice() -> "voice"
++            message.isRoundVideo() -> "round"
++            doc != null && MessageObject.isGifDocument(doc) -> "gif"
++            message.isVideo() -> "video"
++            message.isMusic() -> "audio"
++            message.messageOwner?.media is TLRPC.TL_messageMediaPhoto -> "photo"
++            else -> "file"
++        }
++    }
++
++    private data class Values(
++        val name: String,
++        val extension: String,
++        val type: String,
++        val chat: String,
++        val sender: String,
++        val id: String,
++        val date: Date,
++        val size: Long
++    )
++
++    private fun valuesOf(message: MessageObject, originalName: String?): Values {
++        val original = originalName ?: ""
++        val dot = original.lastIndexOf('.')
++        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
++        val ext = when {
++            original.isEmpty() -> ""
++            dot > 0 -> original.substring(dot + 1)
++            else -> ""
++        }
++        val baseName = when {
++            original.isEmpty() -> "file_$stamp"
++            dot > 0 -> original.substring(0, dot)
++            else -> original
++        }
++        val seconds = message.messageOwner?.date ?: 0
++        val account = message.currentAccount
++        val sender = (message.messageOwner?.from_id as? TLRPC.TL_peerUser)?.user_id?.let { uid ->
++            MessagesController.getInstance(account).getUser(uid)?.let { ContactsController.formatName(it.first_name, it.last_name) }
++        } ?: ""
++        val msgId = message.id
++        return Values(
++            name = baseName,
++            extension = ext,
++            type = typeOf(message),
++            chat = title(account, message.getDialogId()),
++            sender = sender,
++            id = if (msgId > 0) msgId.toString() else "",
++            date = if (seconds > 0) Date(seconds * 1000L) else Date(),
++            size = message.getDocument()?.size?.toLong() ?: 0L
++        )
++    }
++
++    // --- template parsing/rendering, desktop tele_file_names semantics subset ---
++
++    private sealed class Node {
++        class Text(val text: String) : Node()
++        class Var(val name: String, val format: String, val modifiers: List<Pair<String, String>>) : Node()
++        class Opt(val group: List<Node>) : Node()
++    }
++
++    private val KNOWN_VARS = setOf("name", "ext", "date", "time", "chat", "sender", "id", "type", "size")
++    private val NO_ARG_MODS = setOf("lower", "upper", "title", "cap", "short", "first", "last", "k")
++
++    private fun parseModifiers(tail: String): List<Pair<String, String>>? {
++        if (tail.isEmpty()) return null
++        val out = ArrayList<Pair<String, String>>()
++        for (segment in tail.split('|')) {
++            val colon = segment.indexOf(':')
++            val name = (if (colon < 0) segment else segment.substring(0, colon)).trim()
++            val arg = if (colon < 0) "" else segment.substring(colon + 1)
++            when (name) {
++                in NO_ARG_MODS -> if (colon >= 0) return null else out.add(name to "")
++                "max", "pad" -> {
++                    val n = arg.trim().toIntOrNull() ?: return null
++                    val limit = if (name == "max") 1000 else 64
++                    if (colon < 0 || n < 1 || n > limit) return null
++                    out.add(name to arg.trim())
++                }
++                "default" -> if (colon < 0) return null else out.add(name to arg)
++                else -> return null
++            }
++        }
++        return out
++    }
++
++    private fun parseVariable(body: String): Node.Var? {
++        var end = 0
++        while (end < body.length && body[end] != ':' && body[end] != '|') end++
++        val name = body.substring(0, end).trim()
++        if (name !in KNOWN_VARS) return null
++        var format = ""
++        var modifiers: List<Pair<String, String>> = emptyList()
++        if (end < body.length) {
++            val rest = body.substring(end + 1)
++            if (body[end] == ':') {
++                if (name == "date" || name == "time") {
++                    // a date format may hold pipes; modifiers start at the first pipe that parses
++                    var split = -1
++                    var i = rest.indexOf('|')
++                    while (i >= 0) {
++                        if (parseModifiers(rest.substring(i + 1)) != null) { split = i; break }
++                        i = rest.indexOf('|', i + 1)
++                    }
++                    if (split >= 0) {
++                        format = rest.substring(0, split)
++                        modifiers = parseModifiers(rest.substring(split + 1)) ?: return null
++                    } else {
++                        format = rest
++                    }
++                } else {
++                    val pipe = rest.indexOf('|')
++                    format = if (pipe < 0) rest else rest.substring(0, pipe)
++                    if (pipe >= 0) modifiers = parseModifiers(rest.substring(pipe + 1)) ?: return null
++                }
++            } else {
++                modifiers = parseModifiers(rest) ?: return null
++            }
++        }
++        return Node.Var(name, format, modifiers)
++    }
++
++    private fun parse(source: String): List<Node>? {
++        var pos = 0
++        fun tokens(nested: Boolean): List<Node>? {
++            val out = ArrayList<Node>()
++            val literal = StringBuilder()
++            fun flush() {
++                if (literal.isNotEmpty()) { out.add(Node.Text(literal.toString())); literal.setLength(0) }
++            }
++            while (pos < source.length) {
++                val ch = source[pos]
++                val doubled = pos + 1 < source.length && source[pos + 1] == ch
++                if (doubled && (ch == '{' || ch == '}' || ch == '[' || ch == ']')) {
++                    literal.append(ch); pos += 2
++                } else if (ch == '{') {
++                    val end = source.indexOf('}', pos + 1)
++                    if (end < 0) return null
++                    flush()
++                    out.add(parseVariable(source.substring(pos + 1, end)) ?: return null)
++                    pos = end + 1
++                } else if (ch == '[') {
++                    pos++
++                    val group = tokens(true) ?: return null
++                    flush()
++                    out.add(Node.Opt(group))
++                } else if (ch == ']') {
++                    if (!nested) return null
++                    pos++
++                    flush()
++                    return out
++                } else if (ch == '}') {
++                    return null
++                } else {
++                    literal.append(ch); pos++
++                }
++            }
++            if (nested) return null
++            flush()
++            return out
++        }
++        return tokens(false)
++    }
++
++    private fun safe(text: String): String {
++        val out = StringBuilder(text.length)
++        for (ch in text) {
++            val type = Character.getType(ch)
++            if (type == Character.CONTROL.toInt() || type == Character.FORMAT.toInt()) continue
++            out.append(if (ILLEGAL.indexOf(ch) >= 0) '_' else ch)
++        }
++        return out.toString()
++    }
++
++    private fun rawValue(node: Node.Var, values: Values): String? = when (node.name) {
++        "name" -> safe(values.name)
++        "ext" -> safe(values.extension)
++        "type" -> safe(values.type)
++        "chat" -> safe(values.chat)
++        "sender" -> safe(values.sender)
++        "id" -> values.id
++        "size" -> if (values.size > 0) values.size.toString() else ""
++        "date", "time" -> {
++            val pattern = node.format.ifEmpty { if (node.name == "date") "yyyy-MM-dd" else "HH-mm-ss" }
++            try {
++                safe(SimpleDateFormat(pattern, Locale.US).format(values.date))
++            } catch (e: IllegalArgumentException) {
++                null
++            }
++        }
++        else -> null
++    }
++
++    private fun word(text: String, first: Boolean): String {
++        val words = text.trim().split(SPACES).filter { it.isNotEmpty() }
++        return if (words.isEmpty()) "" else if (first) words.first() else words.last()
++    }
++
++    private fun titled(text: String): String {
++        val out = StringBuilder(text.length)
++        var start = true
++        for (ch in text) {
++            if (ch.isWhitespace()) { start = true; out.append(ch) }
++            else { out.append(if (start) ch.uppercaseChar() else ch); start = false }
++        }
++        return out.toString()
++    }
++
++    private fun compact(value: String): String {
++        if (value.isEmpty() || !value.all { it in '0'..'9' } || value.length > 15) return value
++        val n = value.toLong()
++        val units = longArrayOf(1_000_000_000L, 1_000_000L, 1_000L)
++        val suffixes = arrayOf("B", "M", "k")
++        for (i in units.indices) {
++            if (n >= units[i]) {
++                val scaled = n * 10 / units[i]
++                val whole = scaled / 10
++                val frac = scaled % 10
++                return if (frac == 0L) "$whole${suffixes[i]}" else "$whole.$frac${suffixes[i]}"
++            }
++        }
++        return value
++    }
++
++    private fun applyModifiers(value: String, modifiers: List<Pair<String, String>>): String {
++        var result = value
++        for ((name, arg) in modifiers) {
++            result = when (name) {
++                "lower" -> result.lowercase(Locale.US)
++                "upper" -> result.uppercase(Locale.US)
++                "title" -> titled(result)
++                "cap" -> {
++                    val idx = result.indexOfFirst { !it.isWhitespace() }
++                    if (idx < 0) result else result.substring(0, idx) + result[idx].uppercaseChar() + result.substring(idx + 1)
++                }
++                "short", "first" -> word(result, true)
++                "last" -> word(result, false)
++                "max" -> {
++                    val limit = arg.toInt()
++                    if (result.length <= limit) result else {
++                        var cut = limit
++                        if (cut > 0 && Character.isHighSurrogate(result[cut - 1])) cut--
++                        result.substring(0, cut)
++                    }
++                }
++                "pad" -> {
++                    val width = arg.toInt()
++                    if (result.length >= width) result else (if (result.all { it in '0'..'9' } && result.isNotEmpty()) "0" else " ").repeat(width - result.length) + result
++                }
++                "k" -> compact(result)
++                "default" -> if (result.isEmpty() || result == "0") arg else result
++                else -> result
++            }
++        }
++        return result
++    }
++
++    private fun renderNodes(nodes: List<Node>, values: Values): String? {
++        val out = StringBuilder()
++        for (node in nodes) {
++            when (node) {
++                is Node.Text -> out.append(node.text)
++                is Node.Var -> {
++                    val raw = rawValue(node, values) ?: return null
++                    out.append(applyModifiers(raw, node.modifiers))
++                }
++                is Node.Opt -> {
++                    if (!groupEmpty(node.group, values)) {
++                        out.append(renderNodes(node.group, values) ?: return null)
++                    }
++                }
++            }
++        }
++        return out.toString()
++    }
++
++    private fun groupEmpty(nodes: List<Node>, values: Values): Boolean {
++        for (node in nodes) {
++            when (node) {
++                is Node.Var -> {
++                    val raw = rawValue(node, values) ?: return false
++                    if (raw.isEmpty()) return true
++                }
++                is Node.Opt -> if (groupEmpty(node.group, values)) return true
++                is Node.Text -> {}
++            }
++        }
++        return false
++    }
++
++    private fun isReserved(name: String): Boolean {
++        val base = name.substringBefore('.').trim().uppercase(Locale.US)
++        if (base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$") return true
++        if (base.length == 4 && (base.startsWith("COM") || base.startsWith("LPT"))) {
++            val d = base[3]
++            return d in '0'..'9' || d == '\u00B9' || d == '\u00B2' || d == '\u00B3'
++        }
++        return false
++    }
++
++    private fun cleanPart(part: String, limit: Int): String {
++        var result = safe(part)
++        if (result.length > limit) {
++            result = result.substring(0, limit)
++            if (Character.isHighSurrogate(result.last())) result = result.dropLast(1)
++        }
++        result = result.trimStart('.').trimEnd('.', ' ').trim()
++        return if (isReserved(result)) result + "_" else result
++    }
++
++    private fun finishPath(rendered: String, extension: String): String? {
++        val text = rendered.trim().replace('\\', '/')
++        if (text.isEmpty() || text.startsWith("/") || (text.length >= 2 && text[0].isLetter() && text[1] == ':')) return null
++        val parts = ArrayList<String>()
++        for (part in text.split('/')) {
++            val trimmed = part.trim()
++            if (trimmed.isEmpty() || trimmed == ".") continue
++            if (trimmed == "..") return null
++            val clean = cleanPart(trimmed, MAX_PART)
++            if (clean.isNotEmpty()) parts.add(clean)
++        }
++        if (parts.isEmpty()) return null
++        var leaf = cleanPart(parts.removeAt(parts.lastIndex), MAX_LEAF)
++        val suffix = cleanPart(extension, MAX_EXT)
++        if (!leaf.contains('.') && suffix.isNotEmpty() && extension.length <= MAX_EXT && !extension.contains('.')) {
++            leaf = cleanPart("$leaf.$suffix", MAX_LEAF + 1 + MAX_EXT)
++        }
++        if (leaf.isEmpty()) return null
++        parts.add(leaf)
++        return parts.joinToString("/")
++    }
++
++    private fun render(source: String, values: Values): String? {
++        val nodes = parse(source) ?: return null
++        val rendered = renderNodes(nodes, values) ?: return null
++        return finishPath(rendered, values.extension)
++    }
++
+     private fun title(account: Int, dialogId: Long): String {
+         val controller = MessagesController.getInstance(account)
+         if (DialogObject.isUserDialog(dialogId)) {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/SaveSelected.kt b/TMessagesProj/src/main/java/tele/helpers/SaveSelected.kt
+new file mode 100644
+index 0000000000..7b2634d6e9
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/SaveSelected.kt
+@@ -0,0 +1,273 @@
++package tele.helpers
++
++import android.app.Activity
++import android.view.View
++import java.io.File
++import java.io.FileInputStream
++import java.io.FileOutputStream
++import java.text.SimpleDateFormat
++import java.util.Date
++import java.util.Locale
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import java.util.zip.ZipEntry
++import java.util.zip.ZipOutputStream
++import org.telegram.messenger.AccountInstance
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.DialogObject
++import org.telegram.messenger.FileLoader
++import org.telegram.messenger.ImageLocation
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.MediaController
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.NotificationCenter
++import org.telegram.messenger.R
++import org.telegram.messenger.Utilities
++import org.telegram.tgnet.TLRPC
++import org.telegram.ui.ActionBar.ActionBarMenu
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.Components.BulletinFactory
++import tele.TeleConfig
++
++// 0441: a Save action in the selection bars (chat and profile shared media) that puts every
++// selected photo/file into the download folders (DownloadFolders templates apply) or one ZIP
++// in Downloads, instead of the stock documents-only save.
++object SaveSelected {
++
++    @JvmStatic
++    fun enabled(): Boolean = TeleConfig.SAVE_SELECTED.value
++
++    @JvmStatic
++    fun canSave(message: MessageObject?): Boolean {
++        if (message?.messageOwner == null) return false
++        if (message.messageOwner.noforwards) return false
++        if (message.isVoiceOnce() || message.isRoundOnce()) return false
++        if (DialogObject.isEncryptedDialog(message.getDialogId())) return false
++        if (message.getDocument() != null) return true
++        return MessageObject.getMedia(message.messageOwner) is TLRPC.TL_messageMediaPhoto
++    }
++
++    @JvmStatic
++    fun canSave(messages: List<MessageObject>): Boolean = messages.any { canSave(it) }
++
++    @JvmStatic
++    fun savable(messages: List<MessageObject>): ArrayList<MessageObject> =
++        messages.filterTo(ArrayList()) { canSave(it) }
++
++    @JvmStatic
++    fun addActionItem(menu: ActionBarMenu, id: Int): View? {
++        if (!enabled()) return null
++        return menu.addItemWithWidth(id, R.drawable.msg_download, AndroidUtilities.dp(48f), LocaleController.getString(R.string.TeleSaveSelected))
++    }
++
++    @JvmStatic
++    fun updateActionItem(item: View?, selected: List<MessageObject>) {
++        if (item == null) return
++        item.visibility = if (enabled() && canSave(selected)) View.VISIBLE else View.GONE
++    }
++
++    /** Folder-or-ZIP choice, then [done] clears the caller's selection. */
++    @JvmStatic
++    fun showChoice(fragment: BaseFragment, anchor: View?, messages: List<MessageObject>, done: Runnable) {
++        val activity: Activity = fragment.getParentActivity() ?: return
++        val list = savable(messages)
++        if (list.isEmpty()) return
++        val folderLabel = LocaleController.formatString(R.string.TeleSaveSelectedToFolder, list.size)
++        val zipLabel = LocaleController.formatString(R.string.TeleSaveSelectedAsZip, list.size)
++        val builder = if (fragment.getResourceProvider() != null) {
++            AlertDialog.Builder(activity, fragment.getResourceProvider())
++        } else {
++            AlertDialog.Builder(activity)
++        }
++        builder.setTitle(LocaleController.getString(R.string.TeleSaveSelected))
++        builder.setItems(arrayOf(folderLabel, zipLabel)) { _, which ->
++            done.run()
++            if (which == 0) {
++                saveToFolder(fragment, anchor, list)
++            } else {
++                saveZip(fragment, anchor, list)
++            }
++        }
++        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++        fragment.showDialog(builder.create())
++    }
++
++    private fun bulletin(fragment: BaseFragment, anchor: View?, count: Int) {
++        if (count <= 0) return
++        BulletinFactory.of(fragment)
++            .createDownloadBulletin(BulletinFactory.FileType.UNKNOWNS, count, fragment.getResourceProvider())
++            .show()
++    }
++
++    private fun saveToFolder(fragment: BaseFragment, anchor: View?, messages: List<MessageObject>) {
++        val activity = fragment.getParentActivity() ?: return
++        val photos = messages.filter { it.getDocument() == null }
++        val docs = messages.filter { it.getDocument() != null }
++        var saved = 0
++        if (docs.isNotEmpty()) {
++            val account = docs.first().currentAccount
++            MediaController.saveFilesFromMessages(activity, AccountInstance.getInstance(account), ArrayList(docs)) { count ->
++                if (photos.isEmpty()) bulletin(fragment, anchor, count)
++            }
++            saved = -1
++        }
++        if (photos.isEmpty()) return
++        Utilities.globalQueue.postRunnable {
++            var photoSaved = 0
++            for (message in photos) {
++                val file = resolveFile(message, true) ?: continue
++                val name = DownloadFolders.saveName(message, file.name)
++                val dir = DownloadFolders.saveDir(message, file.name)
++                MediaController.saveFile(file.absolutePath, activity, 0, name, null, null, true, dir)
++                photoSaved++
++            }
++            AndroidUtilities.runOnUIThread {
++                if (saved >= 0) bulletin(fragment, anchor, photoSaved)
++            }
++        }
++    }
++
++    private fun saveZip(fragment: BaseFragment, anchor: View?, messages: List<MessageObject>) {
++        val activity = fragment.getParentActivity() ?: return
++        Utilities.globalQueue.postRunnable {
++            val context = activity.applicationContext
++            val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
++            val zipName = "tele-$stamp.zip"
++            val cacheFile = File(context.cacheDir, zipName)
++            var written = 0
++            try {
++                val used = HashSet<String>()
++                ZipOutputStream(FileOutputStream(cacheFile)).use { zip ->
++                    val buffer = ByteArray(64 * 1024)
++                    for (message in messages) {
++                        val source = resolveFile(message, true) ?: continue
++                        var entry = DownloadFolders.relPath(message, source.name) ?: source.name
++                        entry = dedupe(entry, used)
++                        zip.putNextEntry(ZipEntry(entry))
++                        FileInputStream(source).use { input ->
++                            while (true) {
++                                val read = input.read(buffer)
++                                if (read < 0) break
++                                zip.write(buffer, 0, read)
++                            }
++                        }
++                        zip.closeEntry()
++                        written++
++                    }
++                }
++            } catch (e: Exception) {
++                AndroidUtilities.runOnUIThread {
++                    if (written == 0) cacheFile.delete()
++                }
++                return@postRunnable
++            }
++            if (written == 0) {
++                cacheFile.delete()
++                return@postRunnable
++            }
++            val first = messages.firstOrNull()
++            val dir = first?.let { DownloadFolders.folder(it) }
++            MediaController.saveFile(cacheFile.absolutePath, activity, 2, zipName, "application/zip", {
++                cacheFile.delete()
++                AndroidUtilities.runOnUIThread { bulletin(fragment, anchor, written) }
++            }, true, dir)
++        }
++    }
++
++    private fun dedupe(name: String, used: MutableSet<String>): String {
++        if (used.add(name)) return name
++        val slash = name.lastIndexOf('/')
++        val dir = if (slash >= 0) name.substring(0, slash + 1) else ""
++        val leaf = if (slash >= 0) name.substring(slash + 1) else name
++        val dot = leaf.lastIndexOf('.')
++        val base = if (dot > 0) leaf.substring(0, dot) else leaf
++        val ext = if (dot > 0) leaf.substring(dot) else ""
++        var i = 2
++        while (true) {
++            val candidate = "$dir$base ($i)$ext"
++            if (used.add(candidate)) return candidate
++            i++
++        }
++    }
++
++    /** The local file for a message, downloading it first (bounded wait) when needed. */
++    private fun resolveFile(message: MessageObject, download: Boolean): File? {
++        findFile(message)?.let { return it }
++        if (!download) return null
++        val loader = FileLoader.getInstance(message.currentAccount)
++        val doc = message.qualityToSave ?: message.getDocument()
++        val media = MessageObject.getMedia(message.messageOwner)
++        val latch = CountDownLatch(1)
++        val watched = ArrayList<String>()
++        if (doc != null) {
++            val name = FileLoader.getAttachFileName(doc)
++            if (!name.isNullOrEmpty()) watched.add(name)
++        }
++        if (media is TLRPC.TL_messageMediaPhoto) {
++            val size = FileLoader.getClosestPhotoSizeWithSize(media.photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true)
++            if (size != null) {
++                val name = FileLoader.getAttachFileName(size)
++                if (!name.isNullOrEmpty()) watched.add(name)
++            }
++        }
++        if (watched.isEmpty()) return null
++        val observer = object : NotificationCenter.NotificationCenterDelegate {
++            override fun didReceivedNotification(id: Int, account: Int, vararg args: Any?) {
++                if (args.isNotEmpty() && watched.contains(args[0]?.toString())) latch.countDown()
++            }
++        }
++        val center = NotificationCenter.getInstance(message.currentAccount)
++        center.addObserver(observer, NotificationCenter.fileLoaded)
++        try {
++            AndroidUtilities.runOnUIThread {
++                if (doc != null) {
++                    loader.loadFile(doc, message, FileLoader.PRIORITY_HIGH, if (message.shouldEncryptPhotoOrVideo()) 2 else 0)
++                } else if (media is TLRPC.TL_messageMediaPhoto) {
++                    val size = FileLoader.getClosestPhotoSizeWithSize(media.photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true)
++                    if (size != null) {
++                        loader.loadFile(ImageLocation.getForPhoto(size, media.photo), message, "jpg", FileLoader.PRIORITY_HIGH, 0)
++                    }
++                }
++            }
++            latch.await(2, TimeUnit.MINUTES)
++        } catch (e: InterruptedException) {
++            Thread.currentThread().interrupt()
++        } finally {
++            center.removeObserver(observer, NotificationCenter.fileLoaded)
++        }
++        return findFile(message)
++    }
++
++    private fun findFile(message: MessageObject): File? {
++        val loader = FileLoader.getInstance(message.currentAccount)
++        val attached = message.messageOwner?.attachPath
++        if (!attached.isNullOrEmpty()) {
++            val file = File(attached)
++            if (file.exists()) return file
++        }
++        val doc = message.qualityToSave ?: message.getDocument()
++        if (doc != null) {
++            val candidates = listOf(
++                loader.getPathToAttach(doc, null, false, true),
++                loader.getPathToAttach(message.messageOwner, true),
++                loader.getPathToAttach(doc, false)
++            )
++            for (candidate in candidates) {
++                if (candidate != null && candidate.exists()) return candidate
++            }
++            return null
++        }
++        val media = MessageObject.getMedia(message.messageOwner)
++        if (media is TLRPC.TL_messageMediaPhoto) {
++            val size = FileLoader.getClosestPhotoSizeWithSize(media.photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true)
++            if (size != null) {
++                val file = loader.getPathToAttach(size, null, false, true)
++                if (file != null && file.exists()) return file
++                val cached = loader.getPathToAttach(size, true)
++                if (cached != null && cached.exists()) return cached
++            }
++        }
++        return null
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 4a81339235..5d083287c8 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1070,6 +1070,32 @@ object TeleTextRu {
+         "Rolls the upgrade of a gift locally: nothing is bought and nothing is sent." to "Прокручивает обновление подарка локально: ничего не покупается и не отправляется.",
+         "Rotate the wallet phrase" to "Сменить фразу кошелька",
+         "Save downloads in a folder per chat" to "Сохранять загрузки в папку для каждого чата",
++        "Remember where shorter media stopped" to "Запоминать место остановки в коротких медиа",
++        "Videos, music and voice messages over 10 seconds resume where you left off." to "Видео, музыка и голосовые длиннее 10 секунд продолжаются с места остановки.",
++        "File name template" to "Шаблон имени файла",
++        "Photo" to "Фото",
++        "Document" to "Документ",
++        "File" to "Файл",
++        "Message" to "Сообщение",
++        "Tap a variable to insert it, hold it for other forms. A / makes a subfolder of the download folder. Without an extension the file's own one is added. [ … ] hides its part when a variable inside is empty, doubled brackets are literal. Size is in bytes." to "Нажмите на переменную, чтобы вставить её, удерживайте — другие формы. Символ / создаёт вложенную папку в папке загрузок. Если расширения нет, добавится расширение самого файла. [ … ] скрывает свою часть, если переменная внутри пуста, двойные скобки — это сами скобки. Размер указан в байтах.",
++        "Names and sorts downloaded files, empty keeps Telegram's names." to "Задаёт имена и папки скачанных файлов, пустой шаблон оставляет имена Telegram.",
++        "Telegram's own names" to "Имена Telegram",
++        "Delete old downloads" to "Удалять старые загрузки",
++        "Downloads size limit" to "Лимит размера загрузок",
++        "Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently." to "Удаляются только неизменённые файлы, которые tele сам скачал туда при включённом лимите: сначала самые старые, безвозвратно.",
++        "Save selected media" to "Сохранение выбранных медиа",
++        "A Save button in the selection bar puts the files in a folder or one ZIP." to "Кнопка «Сохранить» на панели выбора сохраняет файлы в папку или в один ZIP.",
++        "Never" to "Никогда",
++        "1 week" to "1 неделя",
++        "2 weeks" to "2 недели",
++        "1 month" to "1 месяц",
++        "3 months" to "3 месяца",
++        "1 GB" to "1 ГБ",
++        "2 GB" to "2 ГБ",
++        "5 GB" to "5 ГБ",
++        "10 GB" to "10 ГБ",
++        "20 GB" to "20 ГБ",
++        "50 GB" to "50 ГБ",
+         "Save messages as a picture" to "Сохранять сообщения как изображение",
+         "Saved GIFs and stickers" to "Сохранённые GIF и стикеры",
+         "Saved drafts" to "Сохранённые черновики",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index b434ea818a..fd5bd83890 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1070,6 +1070,32 @@ object TeleTextUk {
+         "Rolls the upgrade of a gift locally: nothing is bought and nothing is sent." to "Прокручує покращення подарунка локально: нічого не купується й не надсилається.",
+         "Rotate the wallet phrase" to "Змінювати фразу гаманця",
+         "Save downloads in a folder per chat" to "Зберігати завантаження в теку для кожного чату",
++        "Remember where shorter media stopped" to "Запам’ятовувати місце зупинки в коротких медіа",
++        "Videos, music and voice messages over 10 seconds resume where you left off." to "Відео, музика й голосові довші за 10 секунд продовжуються з місця зупинки.",
++        "File name template" to "Шаблон імені файлу",
++        "Photo" to "Фото",
++        "Document" to "Документ",
++        "File" to "Файл",
++        "Message" to "Повідомлення",
++        "Tap a variable to insert it, hold it for other forms. A / makes a subfolder of the download folder. Without an extension the file's own one is added. [ … ] hides its part when a variable inside is empty, doubled brackets are literal. Size is in bytes." to "Натисніть на змінну, щоб вставити її, утримуйте — інші форми. Символ / створює вкладену теку в теці завантажень. Якщо розширення немає, додасться розширення самого файлу. [ … ] ховає свою частину, якщо змінна всередині порожня, подвоєні дужки — це самі дужки. Розмір указано в байтах.",
++        "Names and sorts downloaded files, empty keeps Telegram's names." to "Задає імена й теки завантажених файлів, порожній шаблон залишає імена Telegram.",
++        "Telegram's own names" to "Імена Telegram",
++        "Delete old downloads" to "Видаляти старі завантаження",
++        "Downloads size limit" to "Ліміт розміру завантажень",
++        "Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently." to "Видаляються лише незмінені файли, які tele сам завантажив туди з увімкненим лімітом: спершу найстаріші, назавжди.",
++        "Save selected media" to "Збереження вибраних медіа",
++        "A Save button in the selection bar puts the files in a folder or one ZIP." to "Кнопка «Зберегти» на панелі вибору зберігає файли в папку або в один ZIP.",
++        "Never" to "Ніколи",
++        "1 week" to "1 тиждень",
++        "2 weeks" to "2 тижні",
++        "1 month" to "1 місяць",
++        "3 months" to "3 місяці",
++        "1 GB" to "1 ГБ",
++        "2 GB" to "2 ГБ",
++        "5 GB" to "5 ГБ",
++        "10 GB" to "10 ГБ",
++        "20 GB" to "20 ГБ",
++        "50 GB" to "50 ГБ",
+         "Save messages as a picture" to "Зберігати повідомлення як зображення",
+         "Saved GIFs and stickers" to "Збережені GIF і стікери",
+         "Saved drafts" to "Збережені чернетки",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleFileTemplateEditor.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleFileTemplateEditor.kt
+new file mode 100644
+index 0000000000..c37ba174b3
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleFileTemplateEditor.kt
+@@ -0,0 +1,355 @@
++package tele.ui.settings
++
++import android.content.Context
++import android.text.Editable
++import android.text.Spanned
++import android.text.TextWatcher
++import android.text.style.BackgroundColorSpan
++import android.text.style.ForegroundColorSpan
++import android.util.TypedValue
++import android.view.View
++import android.view.ViewGroup
++import android.widget.LinearLayout
++import android.widget.ScrollView
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.AlertDialog
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.EditTextBoldCursor
++import tele.TeleConfig
++import tele.TeleHooks
++import tele.helpers.DownloadFolders
++
++/** The editor of the saved file name template, matching the desktop 0430 box and TeleTitleEditor. */
++object TeleFileTemplateEditor {
++
++    private class Variable(val name: String, val variants: List<String>)
++    private class Group(val title: String, val variables: List<Variable>)
++    private enum class SpanType { VARIABLE, BRACKET, INVALID }
++    private class TokenSpan(val from: Int, val till: Int, val type: SpanType)
++
++    private val KNOWN_VARS = setOf("name", "ext", "type", "size", "date", "time", "chat", "sender", "id")
++
++    private val GROUPS = listOf(
++        Group("File", listOf(
++            Variable("name", listOf("", "|lower", "|max:40")),
++            Variable("ext", listOf("", "|upper")),
++            Variable("type", listOf("", "|upper")),
++            Variable("size", listOf("", "|k"))
++        )),
++        Group("Message", listOf(
++            Variable("date", listOf("", ":yyyy-MM-dd", ":yyyy-MM", ":yyyy", ":dd.MM.yyyy")),
++            Variable("time", listOf("", ":HH-mm", ":h-mm a")),
++            Variable("chat", listOf("", "|max:30")),
++            Variable("sender", listOf("", "|max:30")),
++            Variable("id", listOf(""))
++        ))
++    )
++
++    private val PRESETS = listOf(
++        "",
++        "{chat}/{name}",
++        "{chat}/{type}/{name}",
++        "{date:yyyy-MM}/{name}",
++        "{date} {time} {name}",
++        "[{sender} - ]{name}",
++        "{type}/{date:yyyy}/{date}_{name}"
++    )
++
++    private const val HELP = "Tap a variable to insert it, hold it for other forms. A / makes a subfolder of the download folder. " +
++        "Without an extension the file's own one is added. [ \u2026 ] hides its part when a variable inside is empty, " +
++        "doubled brackets are literal. Size is in bytes."
++
++    private class Mark(color: Int) : ForegroundColorSpan(color)
++    private class Chip(color: Int) : BackgroundColorSpan(color)
++
++    private fun dp(value: Float) = AndroidUtilities.dp(value)
++
++    private fun scanSpans(text: String): List<TokenSpan> {
++        val out = ArrayList<TokenSpan>()
++        var i = 0
++        val n = text.length
++        var bracketDepth = 0
++        while (i < n) {
++            val ch = text[i]
++            if ((ch == '{' || ch == '}' || ch == '[' || ch == ']') && i + 1 < n && text[i + 1] == ch) {
++                i += 2
++                continue
++            }
++            when (ch) {
++                '[' -> {
++                    bracketDepth++
++                    out.add(TokenSpan(i, i + 1, SpanType.BRACKET))
++                    i++
++                }
++                ']' -> {
++                    val valid = bracketDepth > 0
++                    if (valid) bracketDepth--
++                    out.add(TokenSpan(i, i + 1, if (valid) SpanType.BRACKET else SpanType.INVALID))
++                    i++
++                }
++                '{' -> {
++                    val end = text.indexOf('}', i + 1)
++                    if (end < 0) {
++                        out.add(TokenSpan(i, n, SpanType.INVALID))
++                        break
++                    }
++                    val body = text.substring(i + 1, end)
++                    val head = body.substringBefore(':').substringBefore('|').trim()
++                    val valid = head in KNOWN_VARS && DownloadFolders.isValid(text.substring(i, end + 1))
++                    out.add(TokenSpan(i, end + 1, if (valid) SpanType.VARIABLE else SpanType.INVALID))
++                    i = end + 1
++                }
++                '}' -> {
++                    out.add(TokenSpan(i, i + 1, SpanType.INVALID))
++                    i++
++                }
++                else -> i++
++            }
++        }
++        return out
++    }
++
++    private fun tokenPreview(token: String): String {
++        val value = DownloadFolders.preview(token, false)
++        return if (value.endsWith(".pdf")) value.dropLast(4) else value
++    }
++
++    @JvmStatic
++    fun show(fragment: BaseFragment, onSaved: Runnable) {
++        val context = fragment.parentActivity ?: return
++        val provider = fragment.resourceProvider
++        fun color(key: Int) = Theme.getColor(key, provider)
++        val accent = color(Theme.key_windowBackgroundWhiteBlueText4)
++        val error = color(Theme.key_text_RedRegular)
++        val gray = color(Theme.key_windowBackgroundWhiteGrayText)
++        val black = color(Theme.key_windowBackgroundWhiteBlackText)
++
++        val content = LinearLayout(context)
++        content.orientation = LinearLayout.VERTICAL
++        content.setPadding(dp(24f), dp(4f), dp(24f), dp(8f))
++
++        val field = EditTextBoldCursor(context)
++        field.setSingleLine(true)
++        field.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
++        field.setTextColor(black)
++        field.setHintTextColor(color(Theme.key_windowBackgroundWhiteHintText))
++        field.hint = lc("Template")
++        field.background = null
++        field.setLineColors(
++            color(Theme.key_windowBackgroundWhiteInputField),
++            color(Theme.key_windowBackgroundWhiteInputFieldActivated),
++            error
++        )
++        field.setCursorColor(black)
++        field.setCursorSize(dp(20f))
++        content.addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)))
++
++        val photoPreview = TextView(context)
++        photoPreview.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
++        photoPreview.setTextColor(black)
++        content.addView(photoPreview, linear(top = 8f))
++
++        val docPreview = TextView(context)
++        docPreview.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f)
++        docPreview.setTextColor(black)
++        content.addView(docPreview, linear(top = 2f))
++
++        val errorView = TextView(context)
++        errorView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++        errorView.setTextColor(error)
++        errorView.visibility = View.GONE
++        content.addView(errorView, linear(top = 4f))
++
++        fun refreshPreview() {
++            val text = field.text.toString()
++            if (text.isEmpty()) {
++                photoPreview.text = lc("Telegram's own names")
++                photoPreview.setTextColor(gray)
++                docPreview.visibility = View.GONE
++                errorView.visibility = View.GONE
++                return
++            }
++            val photo = DownloadFolders.preview(text, true)
++            val doc = DownloadFolders.preview(text, false)
++            if (photo.isEmpty() && doc.isEmpty()) {
++                photoPreview.visibility = View.GONE
++                docPreview.visibility = View.GONE
++                errorView.text = lc("Does not render")
++                errorView.visibility = View.VISIBLE
++            } else {
++                photoPreview.visibility = View.VISIBLE
++                photoPreview.setTextColor(black)
++                photoPreview.text = "${lc("Photo")}: $photo"
++                docPreview.visibility = View.VISIBLE
++                docPreview.setTextColor(black)
++                docPreview.text = "${lc("Document")}: $doc"
++                errorView.visibility = View.GONE
++            }
++        }
++
++        fun highlight(editable: Editable) {
++            editable.getSpans(0, editable.length, Mark::class.java).forEach { editable.removeSpan(it) }
++            editable.getSpans(0, editable.length, Chip::class.java).forEach { editable.removeSpan(it) }
++            for (span in scanSpans(editable.toString())) {
++                val tint = if (span.type == SpanType.INVALID) error else accent
++                editable.setSpan(Mark(tint), span.from, span.till, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                if (span.type != SpanType.BRACKET) {
++                    editable.setSpan(Chip(ColorUtils.setAlphaComponent(tint, 40)), span.from, span.till, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
++                }
++            }
++        }
++
++        field.addTextChangedListener(object : TextWatcher {
++            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
++            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
++            override fun afterTextChanged(s: Editable) {
++                highlight(s)
++                refreshPreview()
++            }
++        })
++
++        fun setTemplate(text: String) {
++            field.setText(text)
++            field.setSelection(text.length)
++            field.requestFocus()
++        }
++
++        fun insert(token: String) {
++            val editable = field.text ?: return
++            val start = maxOf(0, minOf(field.selectionStart, field.selectionEnd))
++            val end = maxOf(0, maxOf(field.selectionStart, field.selectionEnd))
++            editable.replace(start, end, token)
++            field.requestFocus()
++        }
++
++        val links = LinearLayout(context)
++        links.orientation = LinearLayout.HORIZONTAL
++        fun link(title: String, action: () -> Unit): TextView {
++            val view = TextView(context)
++            view.text = lc(title)
++            view.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++            view.setTextColor(accent)
++            view.setPadding(0, dp(8f), dp(20f), dp(8f))
++            view.setOnClickListener { action() }
++            links.addView(view)
++            return view
++        }
++        link("Presets") {
++            val labels = PRESETS.map { if (it.isEmpty()) lc("Default") else it }.toTypedArray()
++            builder(context, provider).setTitle(lc("Presets")).setItems(labels) { _, which -> setTemplate(PRESETS[which]) }.show()
++        }
++        link("Reset") { setTemplate(TeleConfig.FILE_NAME_TEMPLATE.default) }
++        content.addView(links, linear(top = 4f))
++
++        for (group in GROUPS) {
++            val caption = TextView(context)
++            caption.text = lc(group.title)
++            caption.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++            caption.setTextColor(gray)
++            content.addView(caption, linear(top = 8f))
++            val flow = FlowLayout(context, dp(6f))
++            for (variable in group.variables) {
++                val chip = TextView(context)
++                chip.text = variable.name
++                chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)
++                chip.setTextColor(accent)
++                chip.setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
++                chip.background = Theme.createSimpleSelectorRoundRectDrawable(
++                    dp(14f),
++                    ColorUtils.setAlphaComponent(accent, 26),
++                    ColorUtils.setAlphaComponent(accent, 60)
++                )
++                chip.setOnClickListener { insert("{${variable.name}}") }
++                chip.setOnLongClickListener {
++                    val tokens = variable.variants.map { "{${variable.name}$it}" }
++                    val labels = tokens.map { token ->
++                        val value = tokenPreview(token)
++                        "$token \u2192 ${value.ifEmpty { lc("empty now") }}"
++                    }.toTypedArray()
++                    builder(context, provider).setTitle(variable.name).setItems(labels) { _, which -> insert(tokens[which]) }.show()
++                    true
++                }
++                flow.addView(chip)
++            }
++            content.addView(flow, linear(top = 4f))
++        }
++
++        val help = TextView(context)
++        help.text = lc(HELP)
++        help.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++        help.setTextColor(gray)
++        content.addView(help, linear(top = 12f))
++
++        setTemplate(TeleConfig.FILE_NAME_TEMPLATE.value)
++
++        val scroll = ScrollView(context)
++        scroll.addView(content)
++        val dialog = builder(context, provider)
++            .setTitle(lc("File name template"))
++            .setView(scroll)
++            .setPositiveButton(LocaleController.getString(R.string.Save)) { _, _ ->
++                val value = field.text.toString().trim()
++                if (DownloadFolders.isValid(value)) {
++                    TeleConfig.set(TeleConfig.FILE_NAME_TEMPLATE, value)
++                    TeleHooks.onConfigChanged(TeleConfig.FILE_NAME_TEMPLATE)
++                    onSaved.run()
++                }
++            }
++            .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
++            .create()
++        fragment.showDialog(dialog)
++    }
++
++    private fun builder(context: Context, provider: Theme.ResourcesProvider?) =
++        if (provider != null) AlertDialog.Builder(context, provider) else AlertDialog.Builder(context)
++
++    private fun linear(top: Float) = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
++        topMargin = AndroidUtilities.dp(top)
++    }
++
++    private class FlowLayout(context: Context, private val gap: Int) : ViewGroup(context) {
++        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++            val width = MeasureSpec.getSize(widthMeasureSpec)
++            var x = 0
++            var y = 0
++            var rowHeight = 0
++            for (i in 0 until childCount) {
++                val child = getChildAt(i)
++                child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.UNSPECIFIED)
++                if (x > 0 && x + child.measuredWidth > width) {
++                    x = 0
++                    y += rowHeight + gap
++                    rowHeight = 0
++                }
++                x += child.measuredWidth + gap
++                rowHeight = maxOf(rowHeight, child.measuredHeight)
++            }
++            setMeasuredDimension(width, y + rowHeight)
++        }
++
++        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
++            val width = r - l
++            var x = 0
++            var y = 0
++            var rowHeight = 0
++            for (i in 0 until childCount) {
++                val child = getChildAt(i)
++                if (x > 0 && x + child.measuredWidth > width) {
++                    x = 0
++                    y += rowHeight + gap
++                    rowHeight = 0
++                }
++                child.layout(x, y, x + child.measuredWidth, y + child.measuredHeight)
++                x += child.measuredWidth + gap
++                rowHeight = maxOf(rowHeight, child.measuredHeight)
++            }
++        }
++    }
++}
++
++private fun lc(s: String) = tele.helpers.TeleLowercase.lc(s)
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 868e628d9a..9cfcd81d55 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -418,6 +418,38 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         showDialog(builder.create())
+     }
+ 
++    private fun chooseDownloadsMaxAge() {
++        val activity = parentActivity ?: return
++        val values = arrayOf("", "1", "7", "14", "30", "90")
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Delete old downloads"))
++        builder.setMessage(lc("Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently."))
++        builder.setItems(Array(DOWNLOADS_MAX_AGE_LABELS.size) { lc(DOWNLOADS_MAX_AGE_LABELS[it]) }) { _, which ->
++            TeleConfig.set(TeleConfig.DOWNLOADS_MAX_AGE, values[which])
++            tele.helpers.DownloadCleanup.sweepAsync()
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
++    private fun chooseDownloadsMaxSize() {
++        val activity = parentActivity ?: return
++        val values = arrayOf("", "1", "2", "5", "10", "20", "50")
++        val builder = if (resourceProvider != null) AlertDialog.Builder(activity, resourceProvider) else AlertDialog.Builder(activity)
++        builder.setTitle(lc("Downloads size limit"))
++        builder.setMessage(lc("Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently."))
++        builder.setItems(Array(DOWNLOADS_MAX_SIZE_LABELS.size) { lc(DOWNLOADS_MAX_SIZE_LABELS[it]) }) { _, which ->
++            TeleConfig.set(TeleConfig.DOWNLOADS_MAX_SIZE, values[which])
++            tele.helpers.DownloadCleanup.sweepAsync()
++            refresh()
++        }
++        showDialog(builder.create())
++    }
++
++    private fun editFileNameTemplate() {
++        TeleFileTemplateEditor.show(this) { refresh() }
++    }
++
+     private fun chooseRichCollapseMode() {
+         val activity = parentActivity ?: return
+         val values = arrayOf(tele.helpers.TeleRichCollapse.MODE_LINES, tele.helpers.TeleRichCollapse.MODE_BLOCKS)
+@@ -1101,6 +1133,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             row.type == TYPE_VALUE && row.item == TeleConfig.INVISIBLE_NAMES_FALLBACK -> chooseInvisibleFallback()
+             row.type == TYPE_VALUE && row.item == TeleConfig.INVISIBLE_NAMES_PHRASE -> chooseInvisiblePhrase()
+             row.type == TYPE_VALUE && row.item == TeleConfig.TITLE_TEMPLATE -> TeleTitleEditor.show(this) { refresh() }
++            row.type == TYPE_VALUE && row.item == TeleConfig.FILE_NAME_TEMPLATE -> editFileNameTemplate()
++            row.type == TYPE_VALUE && row.item == TeleConfig.DOWNLOADS_MAX_AGE -> chooseDownloadsMaxAge()
++            row.type == TYPE_VALUE && row.item == TeleConfig.DOWNLOADS_MAX_SIZE -> chooseDownloadsMaxSize()
+             row.type == TYPE_VALUE && row.item == TeleConfig.MUSIC_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.MUSIC, "Music volume")
+             row.type == TYPE_VALUE && row.item == TeleConfig.VIDEO_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.VIDEO, "Video volume")
+             row.type == TYPE_VALUE && row.item == TeleConfig.VOICE_VOLUME -> chooseVolume(tele.helpers.MediaVolumes.VOICE, "Voice message volume")
+@@ -1381,6 +1416,10 @@ class TeleSettingsActivity @JvmOverloads constructor(
+ 
+         private val DELETED_RETENTION_LABELS = arrayOf("1 day", "7 days", "30 days", "Forever")
+ 
++        private val DOWNLOADS_MAX_AGE_LABELS = arrayOf("Never", "1 day", "1 week", "2 weeks", "1 month", "3 months")
++
++        private val DOWNLOADS_MAX_SIZE_LABELS = arrayOf("Never", "1 GB", "2 GB", "5 GB", "10 GB", "20 GB", "50 GB")
++
+         /** The parent toggles with their children: the children are shown when the group is expanded. */
+         private val GROUPS = mapOf(
+             TeleConfig.KEEP_DELETED_MESSAGES.key to listOf(
+@@ -1778,6 +1817,11 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Global search in Latin too" to "Cyrillic queries also look up their Latin spelling on Telegram's servers.",
+             "Message type filter in chat search" to "Chips for photos, videos, links and more; an empty query lists them all.",
+             "Save downloads in a folder per chat" to "Saved media goes to Telegram/<chat name> in the public folders.",
++            "Remember where shorter media stopped" to "Videos, music and voice messages over 10 seconds resume where you left off.",
++            "File name template" to "Names and sorts downloaded files, empty keeps Telegram's names.",
++            "Delete old downloads" to "Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently.",
++            "Downloads size limit" to "Only unchanged files tele downloaded there by itself while a limit was on are deleted, oldest first and permanently.",
++            "Save selected media" to "A Save button in the selection bar puts the files in a folder or one ZIP.",
+             "Notification center" to "Keeps rate limits, updates and other notices of tele in a list on this device.",
+             "Log rate limits" to "Adds each wait of Telegram and the moment it ends to the list; slow mode and file speed limits stay out.",
+             "Log mentions and replies" to "Adds messages that mention you or reply to yours from groups, muted ones too.",
+@@ -2068,6 +2112,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "Playback"),
+                 toggle("Volume controls in the players", TeleConfig.INLINE_VOLUME_CONTROLS),
+                 toggle("Volume keys don't unmute videos", TeleConfig.VOLUME_KEYS_KEEP_MUTED),
++                toggle("Remember where shorter media stopped", TeleConfig.SHORT_MEDIA_POSITION),
+                 Row(TYPE_VALUE, "Music volume", subtitle = DESCRIPTIONS["Music volume"], value = tele.helpers.MediaVolumes.percent(tele.helpers.MediaVolumes.MUSIC), item = TeleConfig.MUSIC_VOLUME),
+                 Row(TYPE_VALUE, "Video volume", subtitle = DESCRIPTIONS["Video volume"], value = tele.helpers.MediaVolumes.percent(tele.helpers.MediaVolumes.VIDEO), item = TeleConfig.VIDEO_VOLUME),
+                 Row(TYPE_VALUE, "Voice message volume", subtitle = DESCRIPTIONS["Voice message volume"], value = tele.helpers.MediaVolumes.percent(tele.helpers.MediaVolumes.VOICE), item = TeleConfig.VOICE_VOLUME),
+@@ -2146,6 +2191,10 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Downloads"),
+                 toggle("Save downloads in a folder per chat", TeleConfig.DOWNLOADS_PER_CHAT),
++                Row(TYPE_VALUE, "File name template", subtitle = DESCRIPTIONS["File name template"], value = TeleConfig.FILE_NAME_TEMPLATE.value.ifEmpty { "Telegram's own names" }, item = TeleConfig.FILE_NAME_TEMPLATE),
++                Row(TYPE_VALUE, "Delete old downloads", subtitle = DESCRIPTIONS["Delete old downloads"], value = DOWNLOADS_MAX_AGE_LABELS[arrayOf("", "1", "7", "14", "30", "90").indexOf(TeleConfig.DOWNLOADS_MAX_AGE.value).let { if (it < 0) 0 else it }], item = TeleConfig.DOWNLOADS_MAX_AGE),
++                Row(TYPE_VALUE, "Downloads size limit", subtitle = DESCRIPTIONS["Downloads size limit"], value = DOWNLOADS_MAX_SIZE_LABELS[arrayOf("", "1", "2", "5", "10", "20", "50").indexOf(TeleConfig.DOWNLOADS_MAX_SIZE.value).let { if (it < 0) 0 else it }], item = TeleConfig.DOWNLOADS_MAX_SIZE),
++                toggle("Save selected media", TeleConfig.SAVE_SELECTED),
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Widgets"),
+                 toggle("Turn off bot widgets", TeleConfig.NO_WIDGETS),
+diff --git a/TMessagesProj/src/main/res/values-ru/strings_tele.xml b/TMessagesProj/src/main/res/values-ru/strings_tele.xml
+index 4d6f8a0f5d..578aafdc70 100644
+--- a/TMessagesProj/src/main/res/values-ru/strings_tele.xml
++++ b/TMessagesProj/src/main/res/values-ru/strings_tele.xml
+@@ -1,6 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="TeleProfileId">ID</string>
++    <string name="TeleSaveSelected">Сохранить</string>
++    <string name="TeleSaveSelectedToFolder">Сохранить %1$d файлов в папку…</string>
++    <string name="TeleSaveSelectedAsZip">Сохранить %1$d файлов в ZIP…</string>
+     <string name="TeleProfileDc">DC</string>
+     <string name="TeleProfileContact">Контакт</string>
+     <string name="TeleMutualContact">Взаимный контакт</string>
+diff --git a/TMessagesProj/src/main/res/values-uk/strings_tele.xml b/TMessagesProj/src/main/res/values-uk/strings_tele.xml
+index 877ea92272..cadcdba9b6 100644
+--- a/TMessagesProj/src/main/res/values-uk/strings_tele.xml
++++ b/TMessagesProj/src/main/res/values-uk/strings_tele.xml
+@@ -1,6 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="TeleProfileId">ID</string>
++    <string name="TeleSaveSelected">Зберегти</string>
++    <string name="TeleSaveSelectedToFolder">Зберегти %1$d файлів у папку…</string>
++    <string name="TeleSaveSelectedAsZip">Зберегти %1$d файлів у ZIP…</string>
+     <string name="TeleProfileDc">DC</string>
+     <string name="TeleProfileContact">Контакт</string>
+     <string name="TeleMutualContact">Взаємний контакт</string>
+diff --git a/TMessagesProj/src/main/res/values/strings_tele.xml b/TMessagesProj/src/main/res/values/strings_tele.xml
+index 6a70950874..b23a385af1 100644
+--- a/TMessagesProj/src/main/res/values/strings_tele.xml
++++ b/TMessagesProj/src/main/res/values/strings_tele.xml
+@@ -1,6 +1,9 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="TeleProfileId">ID</string>
++    <string name="TeleSaveSelected">Save</string>
++    <string name="TeleSaveSelectedToFolder">Save %1$d files to folder…</string>
++    <string name="TeleSaveSelectedAsZip">Save %1$d files as ZIP…</string>
+     <string name="TeleProfileDc">DC</string>
+     <string name="TeleProfileContact">Contact</string>
+     <string name="TeleMutualContact">Mutual contact</string>

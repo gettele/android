@@ -1,0 +1,1007 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sun, 13 Dec 2026 05:29:20 +0300
+Subject: [PATCH] feat: Telegram settings backup, What's New setting
+ links/first-account, @teleAppUpdates check button, support app params
+
+---
+ .../telegram/messenger/BotInlineKeyboard.java |  16 +-
+ .../telegram/ui/Cells/ChatMessageCell.java    |   8 +-
+ .../java/org/telegram/ui/ChatActivity.java    |   4 +-
+ .../telegram/ui/web/BotWebViewContainer.java  |   7 +-
+ .../src/main/java/tele/helpers/TeleBackup.kt  | 145 +++++++++++++++++-
+ .../main/java/tele/helpers/TeleChangelog.kt   |  48 +++++-
+ .../java/tele/helpers/TeleChangelogHistory.kt |  37 ++++-
+ .../java/tele/helpers/TeleSettingsLinks.kt    |  38 +++++
+ .../src/main/java/tele/helpers/TeleSupport.kt |  64 ++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   7 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   7 +
+ .../main/java/tele/helpers/TeleUpdatePost.kt  |  81 ++++++++++
+ .../src/main/java/tele/helpers/TeleUpdater.kt |  57 ++++++-
+ .../java/tele/ui/settings/TeleChatActivity.kt |   2 +
+ .../main/java/tele/ui/settings/TeleSearch.kt  |   5 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |  41 +++--
+ 16 files changed, 533 insertions(+), 34 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleSupport.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleUpdatePost.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/BotInlineKeyboard.java b/TMessagesProj/src/main/java/org/telegram/messenger/BotInlineKeyboard.java
+index 354adf41ef..ec60f2d5d4 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/BotInlineKeyboard.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/BotInlineKeyboard.java
+@@ -77,20 +77,30 @@ public class BotInlineKeyboard {
+         public static final int GIFT_OFFER_ACCEPT = 6;
+         public static final int SHARING_OFFER_DECLINE = 7;
+         public static final int SHARING_OFFER_ACCEPT = 8;
++        public static final int TELE_UPDATE_CHECK = 9;
+ 
+         public final int id;
+         public final @DrawableRes int icon;
+         public final @StringRes int text;
++        public final String customText;
+ 
+         public ButtonCustom(int id, @StringRes int text, @DrawableRes int icon) {
+             this.id = id;
+             this.text = text;
+             this.icon = icon;
++            this.customText = null;
++        }
++
++        public ButtonCustom(int id, String text, @DrawableRes int icon) {
++            this.id = id;
++            this.text = 0;
++            this.icon = icon;
++            this.customText = text;
+         }
+ 
+         @Override
+         public String getText() {
+-            return LocaleController.getString(text);
++            return customText != null ? customText : LocaleController.getString(text);
+         }
+ 
+         @Override
+@@ -184,6 +194,10 @@ public class BotInlineKeyboard {
+             });
+         }
+ 
++        public void addCustomButton(ButtonCustom button) {
++            buttons.add(new Button[]{ button });
++        }
++
+         public void addKeyboardSource(Source source) {
+             if (source == null) {
+                 return;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index cd35b364e2..1a1bbc1927 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -10251,7 +10251,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             drawStartBotTopic = false;
+             drawContinueBotTopic = false;
+ 
+-            final BotInlineKeyboard.Source inlineButtons;
++            BotInlineKeyboard.Source inlineButtons;
+             if (lastInChatList && isAllChats && isBotForum && !isPinnedChat && lastSendState == 0) {
+                 if (messageObject.getTopicId() > 0) {
+                     BotInlineKeyboard.Builder b = new BotInlineKeyboard.Builder();
+@@ -10267,6 +10267,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             } else {
+                 inlineButtons = messageObject.getInlineBotButtons();
+             }
++            if (tele.helpers.TeleUpdatePost.shouldShow(messageObject)) {
++                BotInlineKeyboard.Builder teleUpdateBuilder = new BotInlineKeyboard.Builder();
++                teleUpdateBuilder.addKeyboardSource(inlineButtons);
++                teleUpdateBuilder.addCustomButton(new BotInlineKeyboard.ButtonCustom(BotInlineKeyboard.ButtonCustom.TELE_UPDATE_CHECK, tele.helpers.TeleUpdater.buttonTitle(), R.drawable.tele_mascot_icon));
++                inlineButtons = teleUpdateBuilder.build();
++            }
+ 
+             final int separatorHeight = dp(4 + 4);
+             if (!messageObject.isRestrictedMessage && !messageObject.isRepostPreview && (currentPosition == null || currentMessagesGroup != null && currentMessagesGroup.isDocuments && currentPosition.last) && (inlineButtons != null) && !messageObject.hasExtendedMedia()) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+index eed80b95f4..45e32e3d28 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
+@@ -43471,7 +43471,9 @@ public class ChatActivity extends BaseFragment implements
+                 return;
+             }
+ 
+-            if (button.id == BotInlineKeyboard.ButtonCustom.SUGGESTION_DECLINE) {
++            if (button.id == BotInlineKeyboard.ButtonCustom.TELE_UPDATE_CHECK) {
++                tele.helpers.TeleUpdatePost.onPress(getParentActivity());
++            } else if (button.id == BotInlineKeyboard.ButtonCustom.SUGGESTION_DECLINE) {
+                 AlertsCreator.showDeclineSuggestedPostDialog(ChatActivity.this, DialogObject.getPeerDialogId(message.from_id), true, reason -> {
+                     getMessagesController().rejectSuggestedMessage(DialogObject.getPeerDialogId(message.peer_id), message.id, reason);
+                 });
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java b/TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java
+index d546be060d..3b1624e581 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/web/BotWebViewContainer.java
+@@ -1056,10 +1056,11 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
+ 
+     public void loadUrl(int currentAccount, String url, boolean sameOrigin) {
+         this.currentAccount = currentAccount;
++        final String loadedUrl = botUser != null ? tele.helpers.TeleSupport.urlFor(botUser.username, url) : url;
+         if (bot) {
+             documentGeneration++;
+             restrictBridgeToOrigin = sameOrigin;
+-            trustedOrigin = sameOrigin ? getOriginHost(url) : null;
++            trustedOrigin = sameOrigin ? getOriginHost(loadedUrl) : null;
+             if (webView != null) {
+                 setupBotWebMessageBridge();
+             }
+@@ -1068,11 +1069,11 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
+             isPageLoaded = false;
+             lastClickMs = 0;
+             hasUserPermissions = false;
+-            mUrl = url;
++            mUrl = loadedUrl;
+             checkCreateWebView();
+             if (webView != null) {
+                 webView.onResume();
+-                webView.loadUrl(url);
++                webView.loadUrl(loadedUrl);
+             }
+             updateKeyboardFocusable();
+         });
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt b/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
+index bfa5c24ff4..7a5315562f 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleBackup.kt
+@@ -1,6 +1,12 @@
+ package tele.helpers
+ 
++import android.content.Context
++import android.os.Build
++import android.util.Base64
++import org.json.JSONObject
++import org.telegram.messenger.ApplicationLoader
+ import tele.Item
++import tele.TeleBuild
+ import tele.TeleHooks
+ import tele.TeleConfig
+ 
+@@ -9,7 +15,28 @@ object TeleBackup {
+ 
+     private const val HEADER = "# tele settings"
+     private const val MAX_LINES = 512
+-    private const val MAX_LENGTH = 64 * 1024
++    private const val MAX_LENGTH = 512 * 1024
++    private const val MAX_TELEGRAM_ENTRIES = 512
++    private const val MAX_TELEGRAM_VALUE = 8192
++    private const val MAX_TELEGRAM_BLOB = 128 * 1024
++    private const val TELEGRAM_KEY = "telegram_settings"
++
++    // telegram's own settings of the last import: the caller adds the restart note
++    @JvmField
++    var telegramImported = false
++    @JvmField
++    var telegramSkippedNewer = false
++    @JvmField
++    var telegramSkippedUnreadable = false
++
++    // device and account state of telegram's mainconfig: the push registration, the passcode,
++    // proxy credentials and devices, download paths, login and update state stay on this device
++    private val TELEGRAM_SKIPPED = setOf(
++        "appLocked", "lastLocalId", "hasEmailLogin", "storageCacheDir",
++        "appUpdate", "appUpdateBuild", "appUpdateCheckTime", "lastUpdateCheckTime",
++        "lastPauseTime", "lastUptimeMillis", "lastKeepMediaCheckTime", "lastLogsCheckTime",
++        "directShareHash", "directShareHash2"
++    )
+ 
+     // the internal values and the server url stay on the device; an import must neither carry nor switch off the local password
+     private val SKIPPED = setOf(
+@@ -42,6 +69,7 @@ object TeleBackup {
+                 else -> continue
+             }
+         }
++        telegramBlob()?.let { lines.add("$TELEGRAM_KEY=$it") }
+         return lines.joinToString("\n")
+     }
+ 
+@@ -50,6 +78,9 @@ object TeleBackup {
+         if (text.length > MAX_LENGTH) {
+             throw IllegalArgumentException("the settings are too long")
+         }
++        telegramImported = false
++        telegramSkippedNewer = false
++        telegramSkippedUnreadable = false
+         val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+         if (lines.isEmpty() || lines.size > MAX_LINES) {
+             throw IllegalArgumentException("this is not a tele settings export")
+@@ -58,8 +89,10 @@ object TeleBackup {
+         for (item in items()) {
+             byKey[item.key] = item
+         }
++        val body = lines.filter { !it.startsWith("$TELEGRAM_KEY=") }
++        val telegramLine = lines.firstOrNull { it.startsWith("$TELEGRAM_KEY=") }
+         var applied = 0
+-        for (line in lines) {
++        for (line in body) {
+             val separator = line.indexOf('=')
+             if (separator <= 0) {
+                 throw IllegalArgumentException("the settings are damaged")
+@@ -91,7 +124,115 @@ object TeleBackup {
+             TeleHooks.onConfigChanged(item)
+             applied++
+         }
++        applyTelegram(telegramLine)
++        if (telegramImported) applied++
+         MergeMessages.normalize()
+         return applied
+     }
++
++    private fun mainConfig() = runCatching {
++        ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Context.MODE_PRIVATE)
++    }.getOrNull()
++
++    private fun telegramSkipped(key: String): Boolean {
++        if (key in TELEGRAM_SKIPPED) return true
++        val lower = key.lowercase()
++        if (lower.startsWith("proxy_") || lower.startsWith("passcode") || lower.startsWith("push") || lower.startsWith("passport")) return true
++        if (lower.endsWith("checktime")) return true
++        if (lower.contains("token") || lower.contains("secret") || lower.contains("password") || lower.contains("salt") || lower.contains("authkey")) return true
++        if (lower.contains("path")) return true
++        return false
++    }
++
++    // telegram's version code: the installed one carries the abi digit (same division as the updater)
++    private fun telegramVersion(): Long = runCatching {
++        val context = ApplicationLoader.applicationContext
++        val info = context.packageManager.getPackageInfo(context.packageName, 0)
++        (if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()) / 10
++    }.getOrDefault(0L)
++
++    private fun telegramEntry(value: Any): JSONObject? {
++        val entry = JSONObject()
++        return when (value) {
++            is Boolean -> entry.put("t", "b").put("v", value)
++            is Int -> entry.put("t", "i").put("v", value)
++            is Long -> entry.put("t", "l").put("v", value)
++            is Float -> entry.put("t", "f").put("v", value.toDouble())
++            is String -> if (value.length > MAX_TELEGRAM_VALUE) null else entry.put("t", "s").put("v", value)
++            else -> null
++        }
++    }
++
++    // one base64 line, so backups of older builds (which skip unknown keys) still import
++    private fun telegramBlob(): String? = runCatching {
++        val prefs = mainConfig() ?: return@runCatching null
++        val entries = JSONObject()
++        var count = 0
++        for ((key, value) in prefs.all) {
++            if (telegramSkipped(key) || value == null) continue
++            val entry = telegramEntry(value) ?: continue
++            entries.put(key, entry)
++            if (++count > MAX_TELEGRAM_ENTRIES) break
++        }
++        if (count == 0) return@runCatching null
++        val root = JSONObject()
++            .put("v", TeleBuild.BUILD)
++            .put("t", telegramVersion())
++            .put("e", entries)
++        val encoded = Base64.encodeToString(root.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
++        if (encoded.length > MAX_TELEGRAM_BLOB) null else encoded
++    }.getOrNull()
++
++    // writes telegram's settings into mainconfig without touching the skipped keys; the live
++    // SharedConfig reads them back on the next start, so they change after a restart
++    private fun applyTelegram(line: String?) {
++        if (line == null) return
++        val raw = line.substringAfter("$TELEGRAM_KEY=")
++        val parsed = runCatching {
++            JSONObject(String(Base64.decode(raw, Base64.DEFAULT), Charsets.UTF_8))
++        }.getOrNull()
++        if (parsed == null) {
++            telegramSkippedUnreadable = true
++            return
++        }
++        val teleVersion = parsed.optInt("v", 0)
++        val tgVersion = parsed.optLong("t", 0L)
++        val newer = (tgVersion > 0 && tgVersion > telegramVersion()) || (TeleBuild.BUILD > 0 && teleVersion > TeleBuild.BUILD)
++        if (newer) {
++            telegramSkippedNewer = true
++            return
++        }
++        val entries = parsed.optJSONObject("e")
++        val editor = mainConfig()?.edit()
++        if (entries == null || editor == null) {
++            telegramSkippedUnreadable = true
++            return
++        }
++        var applied = 0
++        val keys = entries.keys()
++        while (keys.hasNext()) {
++            val key = keys.next()
++            if (telegramSkipped(key)) continue
++            val item = entries.optJSONObject(key) ?: continue
++            when (item.optString("t")) {
++                "b" -> if (item.has("v")) { editor.putBoolean(key, item.optBoolean("v")); applied++ }
++                "i" -> if (item.has("v")) { editor.putInt(key, item.optInt("v")); applied++ }
++                "l" -> if (item.has("v")) { editor.putLong(key, item.optLong("v")); applied++ }
++                "f" -> if (item.has("v")) { editor.putFloat(key, item.optDouble("v").toFloat()); applied++ }
++                "s" -> {
++                    val value = item.optString("v")
++                    if (value.length > MAX_TELEGRAM_VALUE) continue
++                    editor.putString(key, value)
++                    applied++
++                }
++            }
++            if (applied > MAX_TELEGRAM_ENTRIES) break
++        }
++        if (applied == 0) {
++            telegramSkippedUnreadable = true
++            return
++        }
++        editor.apply()
++        telegramImported = true
++    }
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt b/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
+index 8afaed6a9a..49acc13987 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleChangelog.kt
+@@ -27,11 +27,12 @@ object TeleChangelog {
+     private const val MAX_CATEGORIES = 16
+     private const val MAX_TITLE = 64
+     private const val MAX_ITEM = 1024
++    private const val MAX_OPTIONS = 16
+     private const val MAX_MESSAGE = 4000
+ 
+     enum class Missing { UNPUBLISHED, LOCAL, FAILED }
+ 
+-    private class Entry(val text: String, val where: String)
++    private class Entry(val text: String, val where: String, val options: List<String>, val url: String)
+     private class Group(val name: String) {
+         val entries = ArrayList<Entry>()
+     }
+@@ -67,7 +68,20 @@ object TeleChangelog {
+         TeleConfig.set(TeleConfig.CHANGELOG_ACCOUNTS, map.entries.joinToString(",") { "${it.key}=${it.value}" })
+     }
+ 
++    // every activated account counts as shown: the notes appear only in the first one opened
++    private fun storeAllActivated() {
++        val map = accounts()
++        for (account in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++            if (UserConfig.getInstance(account).isClientActivated) {
++                map[key(account)] = TeleBuild.BUILD
++            }
++        }
++        TeleConfig.set(TeleConfig.CHANGELOG_ACCOUNTS, map.entries.joinToString(",") { "${it.key}=${it.value}" })
++    }
++
+     private var started = false
++    // the notes were already posted in this run: other accounts only get the seen mark
++    private var posted = false
+ 
+     // the first resume of the main activity: accounts are loaded by then
+     @JvmStatic
+@@ -101,7 +115,9 @@ object TeleChangelog {
+             if (pending.isNotEmpty()) {
+                 request(false) { result ->
+                     val notes = result.notes ?: return@request
+-                    pending.forEach { post(it, notes) }
++                    if (!posted && pending.isNotEmpty()) {
++                        post(pending.first(), notes)
++                    }
+                 }
+             }
+         }
+@@ -110,6 +126,8 @@ object TeleChangelog {
+     private fun post(account: Int, notes: Notes) {
+         TeleChat.post(account, messages(notes))
+         store(account)
++        posted = true
++        storeAllActivated()
+     }
+ 
+     // "What's new": the tele chat, fetching the notes when it is empty; explains a missing changelog (0111)
+@@ -222,6 +240,23 @@ object TeleChangelog {
+         return if (text.length > MAX_TITLE) "" else text
+     }
+ 
++    private fun itemOptions(item: JSONObject): List<String> {
++        val result = ArrayList<String>()
++        fun add(option: String) {
++            if (result.size >= MAX_OPTIONS) return
++            if (option.isNotEmpty() && option !in result) result.add(option)
++        }
++        add(item.optString("option"))
++        val raw = item.optJSONArray("options")
++        if (raw != null) {
++            for (i in 0 until minOf(raw.length(), MAX_OPTIONS)) add(raw.optString(i))
++        }
++        if (result.isEmpty()) {
++            for (option in TeleChangelogHistory.optionsForUrl(item.optString("url"))) add(option)
++        }
++        return result
++    }
++
+     private fun parse(text: String): Notes? {
+         val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+         val items = o.optJSONArray("items") ?: return null
+@@ -241,7 +276,7 @@ object TeleChangelog {
+             val entry = item.optString("text").trim()
+             if (entry.isEmpty()) continue
+             if (++count > MAX_ITEMS) break
+-            group(category(item.opt("category"))).entries.add(Entry(entry.take(MAX_ITEM), item.optString("where").trim().take(MAX_ITEM)))
++            group(category(item.opt("category"))).entries.add(Entry(entry.take(MAX_ITEM), item.optString("where").trim().take(MAX_ITEM), itemOptions(item), item.optString("url").trim().take(512)))
+         }
+         groups.removeAll { it.entries.isEmpty() }
+         return Notes(title, url, groups)
+@@ -287,7 +322,12 @@ object TeleChangelog {
+                     append("• ${entry.text}")
+                     if (entry.where.isNotEmpty()) {
+                         append("\n")
+-                        append(entry.where, TLRPC.TL_messageEntityItalic())
++                        val link = TeleSettingsLinks.whereLink(entry.options, entry.where)
++                        if (link != null) {
++                            append(entry.where, TLRPC.TL_messageEntityTextUrl().apply { url = link })
++                        } else {
++                            append(entry.where, TLRPC.TL_messageEntityItalic())
++                        }
+                     }
+                     append("\n")
+                 }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleChangelogHistory.kt b/TMessagesProj/src/main/java/tele/helpers/TeleChangelogHistory.kt
+index 7731704e9b..2b7d489e0e 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleChangelogHistory.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleChangelogHistory.kt
+@@ -18,9 +18,10 @@ object TeleChangelogHistory {
+     private const val MAX_TITLE = 64
+     private const val MAX_ITEM = 1024
+     private val TAG = Regex("^v[0-9][0-9.]*-tele\\.([1-9][0-9]*)$")
++    private val PATCH_PATH = Regex("/blob/[^/]+/(patches/.+\\.patch)")
+     private val OPTION = Regex("^tele-[a-z0-9][a-z0-9-]{0,63}$")
+ 
+-    class Item(@JvmField val text: String, @JvmField val where: String, @JvmField val category: String, @JvmField val options: List<String>)
++    class Item(@JvmField val text: String, @JvmField val where: String, @JvmField val category: String, @JvmField val options: List<String>, @JvmField val url: String = "")
+     class Release(@JvmField val version: Int, @JvmField val tag: String, @JvmField val title: String, @JvmField val url: String, @JvmField val items: List<Item>)
+ 
+     private val queue by lazy { DispatchQueue("teleChangelogHistory") }
+@@ -95,14 +96,16 @@ object TeleChangelogHistory {
+                 val body = text(item.opt("text"), MAX_ITEM)
+                 if (body.isEmpty()) continue
+                 val options = ArrayList<String>()
++                val preferred = item.optString("option")
++                if (OPTION.matches(preferred) && preferred !in options) options.add(preferred)
+                 val raw = item.optJSONArray("options")
+                 if (raw != null) {
+                     for (k in 0 until minOf(raw.length(), MAX_OPTIONS)) {
+                         val id = raw.optString(k)
+-                        if (OPTION.matches(id) && id !in options) options.add(id)
++                        if (OPTION.matches(id) && id != preferred && id !in options) options.add(id)
+                     }
+                 }
+-                items.add(Item(body, text(item.opt("where"), MAX_ITEM), text(item.opt("category"), MAX_TITLE), options))
++                items.add(Item(body, text(item.opt("where"), MAX_ITEM), text(item.opt("category"), MAX_TITLE), options, item.optString("url").trim().take(512)))
+             }
+             if (items.isEmpty()) continue
+             val title = text(o.opt("title"), MAX_TITLE).ifEmpty { "tele $version" }
+@@ -125,6 +128,27 @@ object TeleChangelogHistory {
+         }
+     }
+ 
++    /** The option ids recorded for the patch an item links to, across every release; empty when none or the history is not loaded. */
++    @JvmStatic
++    fun optionsForUrl(url: String): List<String> {
++        val path = patchPath(url)
++        if (path.isEmpty()) return emptyList()
++        val all = loaded() ?: return emptyList()
++        for (release in all) {
++            for (candidate in release.items) {
++                if (candidate.options.isNotEmpty() && patchPath(candidate.url) == path) return candidate.options
++            }
++        }
++        return emptyList()
++    }
++
++    private fun patchPath(url: String): String {
++        if (url.isEmpty()) return ""
++        val clean = url.substringBefore('#').substringBefore('?')
++        val match = PATCH_PATH.find(clean) ?: return ""
++        return match.groupValues.getOrNull(1).orEmpty()
++    }
++
+     /** The ids of the settings an item is about: its own option ids first, else the name its place ends with; UI thread. */
+     @JvmStatic
+     fun settingIds(item: Item): List<String> {
+@@ -132,7 +156,12 @@ object TeleChangelogHistory {
+         for (option in item.options) {
+             TeleSettingsLinks.resolve(option)?.let { ids.add(it) }
+         }
+-        if (ids.isEmpty() && item.options.isEmpty()) {
++        if (ids.isEmpty()) {
++            for (option in optionsForUrl(item.url)) {
++                TeleSettingsLinks.resolve(option)?.let { ids.add(it) }
++            }
++        }
++        if (ids.isEmpty()) {
+             val last = item.where.substringAfterLast('→').trim()
+             if (last.isNotEmpty()) TeleSettingsActivity.idForTitle(last)?.let { ids.add(it) }
+         }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt b/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
+index 70f2d0b2b7..19134e2482 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
+@@ -20,6 +20,7 @@ object TeleSettingsLinks {
+         "privacy" to TeleSettingsActivity.MODE_PRIVACY,
+         "profiles" to TeleSettingsActivity.MODE_PROFILES_IDS,
+         "profiles-ids" to TeleSettingsActivity.MODE_PROFILES_IDS,
++        "profiles-and-ids" to TeleSettingsActivity.MODE_PROFILES_IDS,
+         "ids" to TeleSettingsActivity.MODE_PROFILES_IDS,
+         "bots" to TeleSettingsActivity.MODE_BOTS,
+         "debug" to TeleSettingsActivity.MODE_DEBUG,
+@@ -162,4 +163,41 @@ object TeleSettingsLinks {
+         resolved[raw] = id
+         return id
+     }
++
++    private fun slugify(text: String): String =
++        text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.joinToString("-")
++
++    /**
++     * The link of the setting a changelog entry names: its options first, then the segments
++     * of its place from the end, then the page of its place; null when the place is not tele's.
++     */
++    @JvmStatic
++    fun whereLink(options: List<String>, where: String): String? {
++        val segments = where.substringBefore(',').split('→').map { it.trim() }.filter { it.isNotEmpty() }
++        if (segments.isEmpty() || !segments.first().equals("tele", ignoreCase = true)) return null
++        val page = if (segments.size > 1) SLUGS[slugify(segments[1])] else null
++        fun linkFor(id: String): String {
++            val slug = page?.let { PAGE_SLUGS[TeleSettingsActivity.canonicalMode(it)] }
++            val target = DESKTOP_OF[id] ?: id
++            return if (slug != null) "$BASE/$slug/$target" else link(id)
++        }
++        fun optionLink(onlyPage: Boolean): String? {
++            for (option in options) {
++                val id = resolve(option) ?: continue
++                if (!onlyPage || page == null || TeleSettingsActivity.pageOf(id, page) == page) return linkFor(id)
++            }
++            return null
++        }
++        if (page != null) optionLink(true)?.let { return it }
++        var i = segments.lastIndex
++        val from = if (page != null) 2 else 1
++        while (i >= from) {
++            val segment = segments[i]
++            val id = resolve(slugify(segment)) ?: TeleSettingsActivity.idForTitle(segment)
++            if (id != null) return linkFor(id)
++            i--
++        }
++        optionLink(false)?.let { return it }
++        return page?.let { pageLink(it) } ?: BASE
++    }
+ }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleSupport.kt b/TMessagesProj/src/main/java/tele/helpers/TeleSupport.kt
+new file mode 100644
+index 0000000000..06a9e19031
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleSupport.kt
+@@ -0,0 +1,64 @@
++package tele.helpers
++
++import android.net.Uri
++import android.os.Build
++import org.telegram.messenger.LocaleController
++import org.telegram.messenger.MessagesController
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.BaseFragment
++import org.telegram.ui.ChatActivity
++import org.telegram.ui.Components.BulletinFactory
++
++// tele support (tele 0409/0410): the support bot's mini app learns this build and the system it runs on
++object TeleSupport {
++    const val USERNAME = "teleAppSupportBot"
++
++    @JvmStatic
++    fun version(): String = TeleUpdater.tag().removePrefix("v")
++
++    @JvmStatic
++    fun os(): String {
++        val parts = listOf(
++            "android",
++            Build.VERSION.RELEASE.orEmpty(),
++            Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
++        )
++        return parts.filter { it.isNotEmpty() }.joinToString(" ")
++    }
++
++    /** The webview url of the support bot with tele_version/tele_os in its hash; any other bot passes through. */
++    @JvmStatic
++    fun urlFor(botUsername: String?, url: String): String {
++        if (botUsername == null || !botUsername.equals(USERNAME, ignoreCase = true)) return url
++        if (url.contains("tele_version=")) return url
++        val facts = "tele_version=" + Uri.encode(version()) + "&tele_os=" + Uri.encode(os())
++        val hash = url.indexOf('#')
++        return when {
++            hash == -1 -> url + "#" + facts
++            hash == url.length - 1 || url.endsWith("&") -> url + facts
++            else -> url + "&" + facts
++        }
++    }
++
++    /** Opens the support bot's main app when it has one, else its chat; an unresolvable name is an error bulletin. */
++    @JvmStatic
++    fun open(fragment: BaseFragment) {
++        val account = fragment.currentAccount
++        val controller = MessagesController.getInstance(account)
++        controller.getUserNameResolver().resolve(USERNAME) { peerId ->
++            val id = peerId ?: 0L
++            if (id == 0L || id == Long.MAX_VALUE) {
++                if (fragment.parentActivity != null) {
++                    BulletinFactory.of(fragment).createErrorBulletin(LocaleController.getString(R.string.NoUsernameFound)).show()
++                }
++                return@resolve
++            }
++            val user = controller.getUser(id)
++            if (user != null && user.bot_has_main_app) {
++                controller.openApp(fragment, user, null, fragment.classGuid, null)
++            } else {
++                fragment.presentFragment(ChatActivity.of(id))
++            }
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index b6068d086c..218be061a1 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -776,6 +776,7 @@ object TeleTextRu {
+         "Chats jump to their new place in the list without sliding." to "Чаты перескакивают на новое место в списке без прокрутки.",
+         "Check GitHub for new tele releases." to "Проверять новые релизы tele на GitHub.",
+         "Check for updates" to "Проверить обновления",
++        "tele is up to date" to "У вас последняя версия tele",
+         "Choose per chat" to "Выбирать для каждого чата",
+         "Clean tracking parameters from opened links" to "Убирать трекинговые параметры из открываемых ссылок",
+         "Clean tracking parameters from sent links" to "Убирать трекинговые параметры из отправляемых ссылок",
+@@ -914,6 +915,7 @@ object TeleTextRu {
+         "Including view-once and timed media." to "Включая медиа с просмотром один раз и по таймеру.",
+         "Inline results" to "Inline-результаты",
+         "Inline results without via" to "Inline-результаты без via",
++        "Downloading..." to "Скачивание...",
+         "Install update" to "Установить обновление",
+         "Invisible names" to "Невидимые имена",
+         "Jump to the first message" to "Перейти к первому сообщению",
+@@ -1537,6 +1539,11 @@ object TeleTextRu {
+         "Apply to all roles" to "Применить ко всем ролям",
+         "Imported fonts" to "Импортированные шрифты",
+         "Import font file" to "Импортировать файл шрифта",
++        "Support" to "Поддержка",
++        "Telegram settings are skipped, they can't be read." to "Настройки Telegram пропущены: их не удалось прочитать.",
++        "Telegram settings are skipped, they're from a newer Telegram." to "Настройки Telegram пропущены: они из более новой версии Telegram.",
++        "Telegram settings will change after a restart." to "Настройки Telegram изменятся после перезапуска.",
++        "Telegram's own settings are included, without this device's proxy, passcode, push registration and download paths. They change after a restart." to "Включены собственные настройки Telegram — без прокси, код-пароля, push-регистрации и папок загрузок этого устройства. Они изменятся после перезапуска.",
+         "Supports .ttf, .otf, and .ttc font files." to "Поддерживаются файлы шрифтов .ttf, .otf и .ttc.",
+         "System sans-serif" to "Системный без засечек",
+         "Serif" to "С засечками",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index ee873e9ffa..99fc208e61 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -776,6 +776,7 @@ object TeleTextUk {
+         "Chats jump to their new place in the list without sliding." to "Чати переходять на нове місце в списку без ковзання.",
+         "Check GitHub for new tele releases." to "Перевіряти GitHub на нові випуски tele.",
+         "Check for updates" to "Перевірити оновлення",
++        "tele is up to date" to "У вас остання версія tele",
+         "Choose per chat" to "Вибирати для кожного чату",
+         "Clean tracking parameters from opened links" to "Очищати параметри відстеження з відкритих посилань",
+         "Clean tracking parameters from sent links" to "Очищати параметри відстеження з надісланих посилань",
+@@ -914,6 +915,7 @@ object TeleTextUk {
+         "Including view-once and timed media." to "Зокрема медіа, що зникають після перегляду, і медіа з таймером.",
+         "Inline results" to "Вбудовані результати",
+         "Inline results without via" to "Вбудовані результати без «via»",
++        "Downloading..." to "Завантаження...",
+         "Install update" to "Встановити оновлення",
+         "Invisible names" to "Невидимі імена",
+         "Jump to the first message" to "Перейти до першого повідомлення",
+@@ -1537,6 +1539,11 @@ object TeleTextUk {
+         "Apply to all roles" to "Застосувати до всіх ролей",
+         "Imported fonts" to "Імпортовані шрифти",
+         "Import font file" to "Імпортувати файл шрифту",
++        "Support" to "Підтримка",
++        "Telegram settings are skipped, they can't be read." to "Налаштування Telegram пропущено: їх не вдалося прочитати.",
++        "Telegram settings are skipped, they're from a newer Telegram." to "Налаштування Telegram пропущено: вони з новішої версії Telegram.",
++        "Telegram settings will change after a restart." to "Налаштування Telegram зміняться після перезапуску.",
++        "Telegram's own settings are included, without this device's proxy, passcode, push registration and download paths. They change after a restart." to "Увімкнено власні налаштування Telegram — без проксі, код-пароля, push-реєстрації та папок завантажень цього пристрою. Вони зміняться після перезапуску.",
+         "Supports .ttf, .otf, and .ttc font files." to "Підтримуються файли шрифтів .ttf, .otf і .ttc.",
+         "System sans-serif" to "Системний без засічок",
+         "Serif" to "Із засічками",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleUpdatePost.kt b/TMessagesProj/src/main/java/tele/helpers/TeleUpdatePost.kt
+new file mode 100644
+index 0000000000..8393b4ebbf
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleUpdatePost.kt
+@@ -0,0 +1,81 @@
++package tele.helpers
++
++import android.app.Activity
++import java.util.regex.Pattern
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
++import org.telegram.messenger.NotificationCenter
++import org.telegram.messenger.UserConfig
++import org.telegram.tgnet.TLRPC
++import tele.TeleConfig
++
++// the update button under tele's own release posts (tele 0397/0400): a channel post of @teleAppUpdates
++// tagged for this platform carries the same button as tele settings, with the live state as its title
++object TeleUpdatePost {
++    const val USERNAME = "teleAppUpdates"
++
++    private val TAG = Pattern.compile(
++        "(^|[^\\p{L}0-9_#])#(desktop|android)(?![\\p{L}0-9_])",
++        Pattern.CASE_INSENSITIVE
++    )
++
++    private var listenerAdded = false
++    private var lastTitle: String? = null
++    private var lastShown = false
++
++    // visible posts rebind when the button text or its visibility changes, like the desktop repaint trackers
++    private val updaterListener = Runnable {
++        AndroidUtilities.runOnUIThread {
++            val title = TeleUpdater.buttonTitle()
++            val shown = TeleUpdater.status.state != TeleUpdater.State.DISABLED && TeleConfig.AUTO_UPDATE.value
++            if (title != lastTitle || shown != lastShown) {
++                lastTitle = title
++                lastShown = shown
++                for (account in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++                    NotificationCenter.getInstance(account).postNotificationName(
++                        NotificationCenter.updateInterfaces,
++                        MessagesController.UPDATE_MASK_NAME
++                    )
++                }
++            }
++        }
++    }
++
++    @Synchronized
++    private fun ensureListener() {
++        if (!listenerAdded) {
++            listenerAdded = true
++            TeleUpdater.addListener(updaterListener)
++        }
++    }
++
++    /** A release post of @teleAppUpdates for desktop or android: the channel name and the platform tag decide. */
++    @JvmStatic
++    fun isUpdatePost(account: Int, message: MessageObject?): Boolean {
++        if (message == null) return false
++        val owner = message.messageOwner ?: return false
++        val dialogId = message.dialogId
++        if (dialogId >= 0) return false
++        val channel = MessagesController.getInstance(account).getChat(-dialogId) as? TLRPC.TL_channel ?: return false
++        val named = listOf(channel.username).plus(channel.usernames.map { it.username })
++        if (named.none { it?.equals(USERNAME, ignoreCase = true) == true }) return false
++        return TAG.matcher(owner.message.orEmpty()).find()
++    }
++
++    /** The button is shown while updates can run; a local build and the auto update toggle hide it. */
++    @JvmStatic
++    fun shouldShow(message: MessageObject?): Boolean {
++        ensureListener()
++        if (!TeleConfig.AUTO_UPDATE.value) return false
++        if (TeleUpdater.status.state == TeleUpdater.State.DISABLED) return false
++        val account = message?.currentAccount ?: UserConfig.selectedAccount
++        return isUpdatePost(account, message)
++    }
++
++    /** The button checks, installs or opens the update sheet, exactly like the settings button. */
++    @JvmStatic
++    fun onPress(activity: Activity?) {
++        TeleUpdater.pressButton(activity)
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
+index 3e9b698273..8ab05d6ce4 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleUpdater.kt
+@@ -32,6 +32,7 @@ object TeleUpdater {
+     private const val FIRST_CHECK_DELAY = 15_000L
+     private const val CHECK_INTERVAL = 3 * 60 * 60_000L
+     private const val REMIND_INTERVAL = 24 * 60 * 60_000L
++    private const val UP_TO_DATE_MS = 3_000L
+     private const val PREFS = "tele_updater"
+     private const val KEY_REMIND_TAG = "remind_tag"
+     private const val KEY_REMIND_UNTIL = "remind_until"
+@@ -55,6 +56,16 @@ object TeleUpdater {
+         private set
+ 
+     private var busy = false
++
++    // after a check found this build latest, the button says so for a few seconds (tele 0396)
++    @Volatile
++    var upToDateShown = false
++        private set
++
++    private val clearUpToDate = Runnable {
++        upToDateShown = false
++        refreshListeners()
++    }
+     private var readyFile: File? = null
+     private var pendingRelease: Release? = null
+     private var networkFailures = 0
+@@ -146,11 +157,36 @@ object TeleUpdater {
+     fun isDownloading(): Boolean = status.state == State.DOWNLOADING
+ 
+     @JvmStatic
+-    fun actionTitle(): String = when (status.state) {
+-        State.READY -> "Install update"
+-        State.AVAILABLE -> "Download update"
+-        State.DOWNLOADING -> "Downloading update"
+-        else -> "Check for updates"
++    fun actionTitle(): String = buttonTitle()
++
++    // the one update button of tele settings and of the channel post (tele 0396): it names the state itself
++    @JvmStatic
++    fun buttonTitle(): String {
++        val s = status
++        return when (s.state) {
++            State.CHECKING -> TeleLowercase.lc("Checking for updates...")
++            State.DOWNLOADING -> if (s.total > 0) {
++                val pct = (s.ready * 100 / s.total).coerceIn(0L, 100L)
++                TeleLowercase.lc("Downloading...") + " " + pct + "%"
++            } else {
++                TeleLowercase.lc("Downloading...")
++            }
++            State.READY -> TeleLowercase.lc("Install update")
++            State.AVAILABLE -> TeleLowercase.lc("Download update")
++            State.LATEST -> if (upToDateShown) TeleLowercase.lc("tele is up to date") else TeleLowercase.lc("Check for updates")
++            else -> TeleLowercase.lc("Check for updates")
++        }
++    }
++
++    // what the update button does (tele 0396): install, show the update sheet, or check; busy states wait
++    @JvmStatic
++    fun pressButton(activity: Activity?) {
++        when (status.state) {
++            State.READY -> install(activity)
++            State.AVAILABLE, State.DOWNLOADING -> tele.ui.TeleUpdateSheet.show(activity)
++            State.CHECKING, State.LATEST -> Unit
++            else -> checkNow(true)
++        }
+     }
+ 
+     @JvmStatic
+@@ -517,7 +553,18 @@ object TeleUpdater {
+         if (value.state != State.FAILED) {
+             networkFailures = 0
+         }
++        if (value.state == State.LATEST) {
++            upToDateShown = true
++            queue.cancelRunnable(clearUpToDate)
++            queue.postRunnable(clearUpToDate, UP_TO_DATE_MS)
++        } else {
++            upToDateShown = false
++            queue.cancelRunnable(clearUpToDate)
++        }
+         publish(value)
++        if (value.state == State.LATEST) {
++            refreshListeners()
++        }
+         schedule(delay)
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
+index 587021dcba..88b4874334 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
+@@ -115,6 +115,8 @@ class TeleChatActivity : TeleBaseFragment(), NotificationCenter.NotificationCent
+         if (url.isNullOrEmpty()) return
+         if (url == NEW_SETTINGS_LINK) {
+             presentFragment(TeleSettingsActivity(TeleSettingsActivity.MODE_NEW))
++        } else if (tele.helpers.TeleSettingsLinks.isLink(url)) {
++            presentFragment(tele.helpers.TeleSettingsLinks.fragment(url))
+         } else {
+             Browser.openUrl(parentActivity, url)
+         }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+index e4b3e0df2d..431f0d1504 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSearch.kt
+@@ -472,6 +472,11 @@ object TeleSearch {
+             section(GUID_UPDATES + 1, "Check for updates", "updates", TeleSettingsActivity.MODE_UPDATES),
+             section(GUID_UPDATES + 2, "Show what's new after updates", "updates", TeleSettingsActivity.MODE_UPDATES),
+             ProfileActivity.SearchAdapter.SearchResult(GUID_UPDATES + 3, lc("What's new"), icon) { tele.helpers.TeleChangelog.open(fragment) },
++            section(1726, "tele support", "updates", TeleSettingsActivity.MODE_ROOT, "Support"),
++            section(1727, "Ask tele support", "updates", TeleSettingsActivity.MODE_ROOT, "Support"),
++            section(1728, "Report a bug", "updates", TeleSettingsActivity.MODE_ROOT, "Support"),
++            section(1729, "Help and feedback", "updates", TeleSettingsActivity.MODE_ROOT, "Support"),
++            ProfileActivity.SearchAdapter.SearchResult(1730, lc("Support"), icon) { tele.helpers.TeleSupport.open(fragment) },
+             screen(1387, "What's new in every version") { TeleSettingsActivity(TeleSettingsActivity.MODE_NEW) },
+             screen(1388, "Release notes of every version") { TeleSettingsActivity(TeleSettingsActivity.MODE_NEW) },
+             screen(1389, "New settings") { TeleSettingsActivity(TeleSettingsActivity.MODE_NEW) },
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 29ff5a827b..df78e1c3fa 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -729,7 +729,17 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         val text = clip.getItemAt(0).coerceToText(context).toString()
+         val applied = runCatching { tele.helpers.TeleBackup.import(text) }
+         if (applied.isSuccess) {
+-            val message = lc("Imported %d settings.").format(applied.getOrNull())
++            val base = lc("Imported %d settings.").format(applied.getOrNull())
++            val message = base +
++                if (tele.helpers.TeleBackup.telegramImported) {
++                    " " + lc("Telegram settings will change after a restart.")
++                } else if (tele.helpers.TeleBackup.telegramSkippedNewer) {
++                    " " + lc("Telegram settings are skipped, they're from a newer Telegram.")
++                } else if (tele.helpers.TeleBackup.telegramSkippedUnreadable) {
++                    " " + lc("Telegram settings are skipped, they can't be read.")
++                } else {
++                    ""
++                }
+             tele.helpers.TeleToast.log("settings-imported", message, account = currentAccount)
+             BulletinFactory.of(this).createSimpleBulletin(R.raw.info, message).show()
+             refresh()
+@@ -1195,15 +1205,12 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 "camera_dump" -> presentFragment(tele.ui.TeleCameraDumpActivity())
+                 "camera_dump_share" -> (parentActivity ?: return).let { tele.helpers.TeleCameraDump.shareDump(it) }
+                 "update_sheet_preview" -> tele.ui.TeleUpdateSheet.showPreview(parentActivity)
+-                MODE_UPDATE_ACTION -> when {
+-                    tele.helpers.TeleUpdater.isReady() -> tele.helpers.TeleUpdater.install(parentActivity)
+-                    tele.helpers.TeleUpdater.isAvailable() || tele.helpers.TeleUpdater.isDownloading() -> tele.ui.TeleUpdateSheet.show(parentActivity)
+-                    else -> tele.helpers.TeleUpdater.checkNow(true)
+-                }
++                MODE_UPDATE_ACTION -> tele.helpers.TeleUpdater.pressButton(parentActivity)
+                 "gift_grid" -> presentFragment(TeleGiftGridActivity())
+                 "gift_studio" -> presentFragment(
+                     tele.ui.TeleGiftStudioActivity(UserConfig.selectedAccount, 0L, null)
+                 )
++                "tele_support" -> tele.helpers.TeleSupport.open(this)
+                 "tele_about" -> tele.helpers.TeleChat.showAbout(this)
+                 MODE_WHATS_NEW -> tele.helpers.TeleChangelog.open(this)
+                 else -> presentFragment(TeleSettingsActivity(row.mode ?: MODE_ROOT))
+@@ -2034,12 +2041,18 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 if (blocks.isNotEmpty()) {
+                     result.add(Row(TYPE_HEADER, prefix + "settings"))
+                     for ((ids, items) in blocks) {
+-                        for (id in ids) {
+-                            val row = index[id] ?: continue
+-                            result.add(row.copy(parent = groupParent(row.item?.key)))
+-                            row.item?.key?.let { covered.add(it) }
++                        items.forEachIndexed { position, item ->
++                            result.add(Row(TYPE_SHADOW, title = item.text))
++                            if (position == 0) {
++                                for (id in ids) {
++                                    val row = index[id]
++                                    if (row != null) {
++                                        result.add(row.copy(parent = groupParent(row.item?.key)))
++                                        row.item?.key?.let { covered.add(it) }
++                                    }
++                                }
++                            }
+                         }
+-                        items.forEach { result.add(Row(TYPE_SHADOW, title = it.text)) }
+                     }
+                     result.add(Row(TYPE_SHADOW))
+                 }
+@@ -2572,13 +2585,14 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_HEADER, "Settings"),
+                 Row(TYPE_LINK, title = "Export settings", mode = "backup_export", id = "tele-export-settings"),
+                 Row(TYPE_LINK, title = "Import settings", mode = "backup_import", id = "tele-import-settings"),
++                Row(TYPE_SHADOW, title = "Telegram's own settings are included, without this device's proxy, passcode, push registration and download paths. They change after a restart."),
+                 Row(TYPE_SHADOW)
+             )
+             MODE_UPDATES -> listOf(
+                 Row(TYPE_HEADER, "updates"),
+                 toggle("Update automatically", TeleConfig.AUTO_UPDATE),
+                 toggle("Show what's new after updates", TeleConfig.SHOW_CHANGELOG),
+-                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.actionTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
++                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.buttonTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
+                 Row(TYPE_LINK, title = "What's new", mode = MODE_WHATS_NEW, id = "tele-changelog"),
+                 Row(TYPE_SHADOW, title = tele.helpers.TeleUpdater.statusText())
+             )
+@@ -2699,7 +2713,8 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             else -> listOf(Row(TYPE_HEADER, "tele"), Row(TYPE_LINK_ICON, title = tele.helpers.TeleNewSettings.title(), mode = MODE_NEW, icon = R.drawable.msg_fave, badge = tele.helpers.TeleNewSettings.fresh().isNotEmpty() && !tele.helpers.TeleNewSettings.isSeen())) + noticesRoot(all) + SECTION_SPECS.map { sectionLink(it) } + listOf(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Updates"),
+-                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.actionTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
++                Row(TYPE_LINK, title = tele.helpers.TeleUpdater.buttonTitle(), mode = MODE_UPDATE_ACTION, id = "tele-check-updates"),
++                Row(TYPE_LINK_ICON, title = "Support", mode = "tele_support", icon = R.drawable.settings_faq, id = "tele-support"),
+                 Row(TYPE_LINK_ICON, title = "About tele", mode = "tele_about", icon = R.drawable.tele_mascot_icon, id = "tele-about"),
+                 Row(TYPE_SHADOW, title = tele.helpers.TeleUpdater.statusText() + "\n\n" + TeleLowercase.lc("tele for Android %s with tele patches, %s.").format(BuildVars.BUILD_VERSION_STRING, tele.TeleBuild.label()))
+             )
