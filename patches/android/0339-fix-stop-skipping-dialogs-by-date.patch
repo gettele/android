@@ -5,30 +5,157 @@ Subject: [PATCH] fix: stop skipping dialogs by date
 
 Stock pagination picked the oldest message of a page as the getDialogs offset, including old pinned top messages: everything between that date and the real page bottom was never fetched. dialogsLoadedTillDate got poisoned the same way and sortDialogs then hid loaded old chats in every folder. Now the offset uses the oldest non-pinned top message per dialog (split for channels), and the till-date filter skips pinned dialogs and tracks channels separately.
 ---
- .../messenger/MessagesController.java         | 107 ++++++++++++++----
- 1 file changed, 84 insertions(+), 23 deletions(-)
+ .../messenger/MessagesController.java         | 210 ++++++++++++++++--
+ .../telegram/messenger/MessagesStorage.java   |  62 ++++++
+ 2 files changed, 249 insertions(+), 23 deletions(-)
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index b8b20e5047..40f2386fd8 100644
+index b8b20e5047..811c42e5cd 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-@@ -176,6 +176,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -176,8 +176,10 @@ public class MessagesController extends BaseController implements NotificationCe
      public ArrayList<TLRPC.Dialog> dialogsGroupsOnly = new ArrayList<>();
      public DialogFilter[] selectedDialogFilter = new DialogFilter[2];
      private int dialogsLoadedTillDate = Integer.MAX_VALUE;
 +    private int dialogsLoadedTillDateChannels = Integer.MAX_VALUE;
      private boolean filterCachePreloaded;
      private final SparseArray<Long> lastFilterCacheSavedHash = new SparseArray<>();
++    private final HashSet<Long> loadedFilterAlwaysShowDialogs = new HashSet<>();
      public int unreadUnmutedDialogs;
-@@ -4538,6 +4539,7 @@ public class MessagesController extends BaseController implements NotificationCe
+     public ConcurrentHashMap<Long, Integer> dialogs_read_inbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
+     public ConcurrentHashMap<Long, Integer> dialogs_read_outbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
+@@ -2375,10 +2377,12 @@ public class MessagesController extends BaseController implements NotificationCe
+             }
+         } else {
+             sortDialogs(null);
++            ensureFilterAlwaysShowDialogs(selectedDialogFilter[index], false);
+         }
+     }
+ 
+     public void onFilterUpdate(DialogFilter filter) {
++        ensureFilterAlwaysShowDialogs(filter, true);
+         for (int a = 0; a < 2; a++) {
+             if (selectedDialogFilter[a] == filter) {
+                 sortDialogs(null);
+@@ -2388,7 +2392,106 @@ public class MessagesController extends BaseController implements NotificationCe
+         }
+     }
+ 
++    private void ensureFilterAlwaysShowDialogs(DialogFilter filter, boolean force) {
++        if (filter == null || filter.isDefault() || filter.alwaysShow.isEmpty()) {
++            return;
++        }
++        ArrayList<Long> missing = null;
++        for (int a = 0, N = filter.alwaysShow.size(); a < N; a++) {
++            long did = filter.alwaysShow.get(a);
++            if (DialogObject.isEncryptedDialog(did) || dialogs_dict.get(did) != null || deletingDialogs.indexOfKey(did) >= 0) {
++                continue;
++            }
++            if (!force && loadedFilterAlwaysShowDialogs.contains(did)) {
++                continue;
++            }
++            loadedFilterAlwaysShowDialogs.add(did);
++            if (missing == null) {
++                missing = new ArrayList<>();
++            }
++            missing.add(did);
++        }
++        if (missing == null) {
++            return;
++        }
++        getMessagesStorage().loadFilterMissingDialogs(missing, stillMissing -> {
++            if (stillMissing == null || stillMissing.isEmpty()) {
++                return;
++            }
++            TLRPC.TL_messages_getPeerDialogs req = null;
++            for (int a = 0, N = stillMissing.size(); a < N; a++) {
++                long did = stillMissing.get(a);
++                if (dialogs_dict.get(did) != null || deletingDialogs.indexOfKey(did) >= 0) {
++                    continue;
++                }
++                TLRPC.InputPeer peer = getInputPeer(did);
++                if (peer == null || peer instanceof TLRPC.TL_inputPeerEmpty) {
++                    continue;
++                }
++                if (req == null) {
++                    req = new TLRPC.TL_messages_getPeerDialogs();
++                }
++                TLRPC.TL_inputDialogPeer inputDialogPeer = new TLRPC.TL_inputDialogPeer();
++                inputDialogPeer.peer = peer;
++                req.peers.add(inputDialogPeer);
++                if (req.peers.size() == 100) {
++                    sendLoadFilterPeerDialogs(req);
++                    req = null;
++                }
++            }
++            if (req != null) {
++                sendLoadFilterPeerDialogs(req);
++            }
++        });
++    }
++
++    private void sendLoadFilterPeerDialogs(TLRPC.TL_messages_getPeerDialogs req) {
++        getConnectionsManager().sendRequest(req, (response, error) -> {
++            if (!(response instanceof TLRPC.TL_messages_peerDialogs)) {
++                return;
++            }
++            TLRPC.TL_messages_peerDialogs res = (TLRPC.TL_messages_peerDialogs) response;
++            if (res.dialogs.isEmpty()) {
++                return;
++            }
++            TLRPC.TL_messages_dialogs dialogs = new TLRPC.TL_messages_dialogs();
++            dialogs.dialogs.addAll(res.dialogs);
++            dialogs.messages.addAll(res.messages);
++            dialogs.users.addAll(res.users);
++            dialogs.chats.addAll(res.chats);
++
++            LongSparseArray<TLRPC.Dialog> byId = new LongSparseArray<>(dialogs.dialogs.size());
++            for (int a = 0, N = dialogs.dialogs.size(); a < N; a++) {
++                TLRPC.Dialog d = dialogs.dialogs.get(a);
++                DialogObject.initDialog(d);
++                if (d.id != 0) {
++                    byId.put(d.id, d);
++                }
++            }
++            for (int a = 0, N = dialogs.messages.size(); a < N; a++) {
++                TLRPC.Message m = dialogs.messages.get(a);
++                if (m.dialog_id == 0) {
++                    m.dialog_id = MessageObject.getDialogId(m);
++                }
++                if (m.action instanceof TLRPC.TL_messageActionChatMigrateTo || m.action instanceof TLRPC.TL_messageActionChannelCreate) {
++                    m.unread = false;
++                    m.media_unread = false;
++                } else {
++                    TLRPC.Dialog d = byId.get(m.dialog_id);
++                    if (d != null) {
++                        int maxId = m.out ? d.read_outbox_max_id : d.read_inbox_max_id;
++                        m.unread = maxId < m.id;
++                    }
++                }
++            }
++            getMessagesStorage().putDialogs(dialogs, 3);
++            AndroidUtilities.runOnUIThread(() -> applyDialogsNotificationsSettings(dialogs.dialogs));
++            processLoadedDialogs(dialogs, null, null, 0, 0, dialogs.dialogs.size(), DIALOGS_LOAD_TYPE_FILTER_CACHE, false, false, true);
++        });
++    }
++
+     public void addFilter(DialogFilter filter, boolean atBegin) {
++        ensureFilterAlwaysShowDialogs(filter, true);
+         if (atBegin) {
+             int order = 254;
+             for (int a = 0, N = dialogFilters.size(); a < N; a++) {
+@@ -4538,8 +4641,10 @@ public class MessagesController extends BaseController implements NotificationCe
          keptReadDialogs.clear();
          allDialogs.clear();
          dialogsLoadedTillDate = Integer.MAX_VALUE;
 +        dialogsLoadedTillDateChannels = Integer.MAX_VALUE;
          filterCachePreloaded = false;
          lastFilterCacheSavedHash.clear();
++        loadedFilterAlwaysShowDialogs.clear();
          dialogsCanAddUsers.clear();
-@@ -11134,7 +11136,8 @@ public class MessagesController extends BaseController implements NotificationCe
+         dialogsMyChannels.clear();
+         dialogsMyGroups.clear();
+@@ -11134,7 +11239,8 @@ public class MessagesController extends BaseController implements NotificationCe
              for (int a = 0; a < resetDialogsAll.messages.size(); a++) {
                  TLRPC.Message message = resetDialogsAll.messages.get(a);
                  if (a < messagesCount) {
@@ -38,7 +165,7 @@ index b8b20e5047..40f2386fd8 100644
                          lastMessage = message;
                      }
                  }
-@@ -11294,7 +11297,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11294,7 +11400,9 @@ public class MessagesController extends BaseController implements NotificationCe
                              MessageObject messageObject = messageObjects.get(i);
                              if (messageObject != null && messageObject.messageOwner.peer_id.channel_id == 0) {
                                  dialogMessagesByIds.put(messageObject.getId(), messageObject);
@@ -49,7 +176,7 @@ index b8b20e5047..40f2386fd8 100644
                                  if (messageObject.messageOwner.random_id != 0) {
                                      dialogMessagesByRandomIds.put(messageObject.messageOwner.random_id, messageObject);
                                  }
-@@ -11372,7 +11377,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11372,7 +11480,7 @@ public class MessagesController extends BaseController implements NotificationCe
                              if (BuildVars.LOGS_ENABLED) {
                                  FileLog.d("search migrate id " + message.id + " date " + LocaleController.getInstance().getFormatterStats().format((long) message.date * 1000));
                              }
@@ -58,7 +185,7 @@ index b8b20e5047..40f2386fd8 100644
                                  lastMessage = message;
                              }
                          }
-@@ -11576,6 +11581,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11576,6 +11684,7 @@ public class MessagesController extends BaseController implements NotificationCe
                          // nothing to load, otherwise sortDialogs hides every new dialog of an empty account
                          if (folderId == 0) {
                              dialogsLoadedTillDate = Integer.MIN_VALUE;
@@ -66,7 +193,7 @@ index b8b20e5047..40f2386fd8 100644
                          }
                          dialogsEndReached.put(folderId, true);
                          serverDialogsEndReached.put(folderId, true);
-@@ -11615,14 +11621,22 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11615,14 +11724,22 @@ public class MessagesController extends BaseController implements NotificationCe
              }
  
              TLRPC.Message lastMessage = null;
@@ -91,7 +218,7 @@ index b8b20e5047..40f2386fd8 100644
                  }
                  if (message.peer_id.channel_id != 0) {
                      TLRPC.Chat chat = chatsDict.get(message.peer_id.channel_id);
-@@ -11645,6 +11659,36 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11645,6 +11762,36 @@ public class MessagesController extends BaseController implements NotificationCe
                  arrayList.add(messageObject);
                  new_dialogMessage.put(did, arrayList);
              }
@@ -128,7 +255,7 @@ index b8b20e5047..40f2386fd8 100644
              if (!fromCache && !migrate && dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId] != -1 && loadType == 0) {
                  int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(folderId);
                  int dialogsLoadOffsetId;
-@@ -11653,12 +11697,12 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11653,12 +11800,12 @@ public class MessagesController extends BaseController implements NotificationCe
                  long dialogsLoadOffsetChatId = 0;
                  long dialogsLoadOffsetUserId = 0;
                  long dialogsLoadOffsetAccess = 0;
@@ -146,7 +273,7 @@ index b8b20e5047..40f2386fd8 100644
                          dialogsLoadOffsetChatId = 0;
                          dialogsLoadOffsetUserId = 0;
                          for (int a = 0; a < dialogsRes.chats.size(); a++) {
-@@ -11668,8 +11712,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11668,8 +11815,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                  break;
                              }
                          }
@@ -157,7 +284,7 @@ index b8b20e5047..40f2386fd8 100644
                          dialogsLoadOffsetChannelId = 0;
                          dialogsLoadOffsetUserId = 0;
                          for (int a = 0; a < dialogsRes.chats.size(); a++) {
-@@ -11679,8 +11723,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11679,8 +11826,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                  break;
                              }
                          }
@@ -168,7 +295,7 @@ index b8b20e5047..40f2386fd8 100644
                          dialogsLoadOffsetChatId = 0;
                          dialogsLoadOffsetChannelId = 0;
                          for (int a = 0; a < dialogsRes.users.size(); a++) {
-@@ -11808,13 +11852,23 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11808,13 +11955,23 @@ public class MessagesController extends BaseController implements NotificationCe
              }
  
              TLRPC.Message lastMessageFinal = lastMessage;
@@ -195,7 +322,7 @@ index b8b20e5047..40f2386fd8 100644
                  }
                  if (!isCacheLoad) {
                      applyDialogsNotificationsSettings(dialogsRes.dialogs);
-@@ -12425,7 +12479,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12425,7 +12582,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                  MessageObject newMsg = newMsgs.get(i);
                                  if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                      dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -206,7 +333,7 @@ index b8b20e5047..40f2386fd8 100644
                                      if (newMsg.messageOwner.random_id != 0) {
                                          dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                      }
-@@ -12494,7 +12550,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12494,7 +12653,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                          }
                                          if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -217,7 +344,7 @@ index b8b20e5047..40f2386fd8 100644
                                              if (newMsg.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                              }
-@@ -12535,7 +12593,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12535,7 +12696,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                          }
                                          if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -228,7 +355,7 @@ index b8b20e5047..40f2386fd8 100644
                                              if (newMsg.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                              }
-@@ -15801,7 +15861,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -15801,7 +15964,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                          MessageObject messageObject = messageObjects.get(i);
                                          if (messageObject != null && messageObject.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(messageObject.getId(), messageObject);
@@ -237,7 +364,7 @@ index b8b20e5047..40f2386fd8 100644
                                              if (messageObject.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(messageObject.messageOwner.random_id, messageObject);
                                              }
-@@ -20867,7 +20927,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -20867,7 +21030,7 @@ public class MessagesController extends BaseController implements NotificationCe
              TLRPC.Dialog d = allDialogs.get(a);
              if (d instanceof TLRPC.TL_dialog) {
                  ArrayList<MessageObject> messageObjects = dialogMessage.get(d.id);
@@ -246,7 +373,7 @@ index b8b20e5047..40f2386fd8 100644
                      int maxDate = Integer.MIN_VALUE;
                      for (int i = 0; i < messageObjects.size(); ++i) {
                          MessageObject message = messageObjects.get(i);
-@@ -20876,7 +20936,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -20876,7 +21039,8 @@ public class MessagesController extends BaseController implements NotificationCe
                          }
                      }
                      if (maxDate > Integer.MIN_VALUE) {
@@ -256,3 +383,76 @@ index b8b20e5047..40f2386fd8 100644
                              continue;
                          }
                      }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
+index 14ded30b13..f8e9916ca8 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
+@@ -3354,6 +3354,68 @@ public class MessagesStorage extends BaseController {
+         return dialogs;
+     }
+ 
++    public void loadFilterMissingDialogs(ArrayList<Long> dialogIds, Utilities.Callback<ArrayList<Long>> onMissingFromCache) {
++        if (dialogIds == null || dialogIds.isEmpty()) {
++            return;
++        }
++        final ArrayList<Long> idsCopy = new ArrayList<>(dialogIds);
++        storageQueue.postRunnable(() -> {
++            try {
++                ArrayList<Long> usersToLoad = new ArrayList<>();
++                ArrayList<Long> chatsToLoad = new ArrayList<>();
++                ArrayList<Integer> encryptedToLoad = new ArrayList<>();
++                TLRPC.messages_Dialogs dialogs = loadDialogsByIds(TextUtils.join(",", idsCopy), usersToLoad, chatsToLoad, encryptedToLoad);
++
++                HashSet<Long> found = new HashSet<>(dialogs.dialogs.size());
++                for (int a = 0, N = dialogs.dialogs.size(); a < N; a++) {
++                    found.add(dialogs.dialogs.get(a).id);
++                }
++                ArrayList<Long> stillMissing = new ArrayList<>();
++                for (int a = 0, N = idsCopy.size(); a < N; a++) {
++                    long did = idsCopy.get(a);
++                    if (!found.contains(did)) {
++                        stillMissing.add(did);
++                        if (DialogObject.isChatDialog(did)) {
++                            if (!chatsToLoad.contains(-did)) {
++                                chatsToLoad.add(-did);
++                            }
++                        } else if (DialogObject.isUserDialog(did)) {
++                            if (!usersToLoad.contains(did)) {
++                                usersToLoad.add(did);
++                            }
++                        }
++                    }
++                }
++
++                ArrayList<TLRPC.EncryptedChat> encryptedChats = new ArrayList<>();
++                if (!encryptedToLoad.isEmpty()) {
++                    getEncryptedChatsInternal(TextUtils.join(",", encryptedToLoad), encryptedChats, usersToLoad);
++                }
++                if (!usersToLoad.isEmpty()) {
++                    getUsersInternal(usersToLoad, dialogs.users);
++                }
++                if (!chatsToLoad.isEmpty()) {
++                    getChatsInternal(TextUtils.join(",", chatsToLoad), dialogs.chats);
++                }
++
++                if (!dialogs.dialogs.isEmpty()) {
++                    getMessagesController().processLoadedDialogs(dialogs, encryptedChats, null, 0, 0, dialogs.dialogs.size(), MessagesController.DIALOGS_LOAD_TYPE_FILTER_CACHE, false, false, true);
++                }
++                if (!stillMissing.isEmpty() && onMissingFromCache != null) {
++                    final ArrayList<TLRPC.User> loadedUsers = dialogs.users;
++                    final ArrayList<TLRPC.Chat> loadedChats = dialogs.chats;
++                    AndroidUtilities.runOnUIThread(() -> {
++                        getMessagesController().putUsers(loadedUsers, true);
++                        getMessagesController().putChats(loadedChats, true);
++                        onMissingFromCache.run(stillMissing);
++                    });
++                }
++            } catch (Exception e) {
++                checkSQLException(e);
++            }
++        });
++    }
++
+     private void loadDialogFilters() {
+         storageQueue.postRunnable(() -> {
+             SQLiteCursor filtersCursor = null;

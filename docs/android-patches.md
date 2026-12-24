@@ -519,7 +519,7 @@ The Edit tabs screen opens from a row under the settings toggle and from the lon
 
 **Desktop references:** none (fixes a stock Android chat-list bug).
 
-Chats from an older period could vanish from All chats and every folder. Dialog pagination used the oldest message of a loaded page as the `getDialogs` offset, including old pinned top messages, so everything between that date and the real page bottom was never fetched. `dialogsLoadedTillDate` was poisoned the same way, and `sortDialogs` then hid already-loaded old chats. The offset now uses the oldest non-pinned top message per dialog, tracked separately for channels; the till-date filter skips pinned dialogs and tracks channels separately. The same guards apply to the dialogs reset and migration paths.
+Chats from an older period could vanish from All chats and every folder. Dialog pagination used the oldest message of a loaded page as the `getDialogs` offset, including old pinned top messages, so everything between that date and the real page bottom was never fetched. `dialogsLoadedTillDate` was poisoned the same way, and `sortDialogs` then hid already-loaded old chats. The offset now uses the oldest non-pinned top message per dialog, tracked separately for channels; the till-date filter skips pinned dialogs and tracks channels separately. The same guards apply to the dialogs reset and migration paths. Opening, creating or updating a folder also loads any missing always-show dialogs from local storage and falls back to `messages.getPeerDialogs` for peers absent from the local dialogs cache.
 
 | patch |
 |---|
