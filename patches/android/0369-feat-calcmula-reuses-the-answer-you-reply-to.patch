@@ -7,11 +7,11 @@ Subject: [PATCH] feat: calcmula reuses the answer you reply to
  .../messenger/SendMessagesHelper.java         |   2 +-
  .../java/org/telegram/ui/ChatActivity.java    |   2 +-
  .../ui/Components/ChatActivityEnterView.java  |   3 +
- .../src/main/java/tele/helpers/Calcmula.kt    | 162 +++++++++++++++++-
+ .../src/main/java/tele/helpers/Calcmula.kt    | 230 ++++++++++++------
  .../src/main/java/tele/helpers/TeleTextRu.kt  |   1 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |   1 +
- .../src/main/java/tele/ui/CalcmulaPreview.kt  |  24 ++-
- 7 files changed, 176 insertions(+), 19 deletions(-)
+ .../src/main/java/tele/ui/CalcmulaPreview.kt  |  24 +-
+ 7 files changed, 179 insertions(+), 84 deletions(-)
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 index 26c5824628..c722b2ab13 100644
@@ -54,7 +54,7 @@ index 263c1d48d6..0cb47454df 100644
  
      public boolean isEphemeralMessageVisible() {
 diff --git a/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt b/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
-index 905da91aa6..caad797b85 100644
+index 905da91aa6..4ab0d9c7b2 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
 +++ b/TMessagesProj/src/main/java/tele/helpers/Calcmula.kt
 @@ -5,9 +5,11 @@ import android.widget.Toast
@@ -236,7 +236,7 @@ index 905da91aa6..caad797b85 100644
      // the single network choke point: gate any future offline switch here
      private fun fetch(query: String): Result {
          var connection: HttpURLConnection? = null
-@@ -253,21 +395,22 @@ object Calcmula {
+@@ -253,25 +395,23 @@ object Calcmula {
              processed.add(p)
              return false
          }
@@ -255,17 +255,24 @@ index 905da91aa6..caad797b85 100644
  
 -    private fun computeAndSend(account: Int, p: SendMessagesHelper.SendMessageParams, query: String) {
 -        compute(query) { result ->
+-            if (result.value == null) {
+-                notify(result.error)
+-                restoreDraft(account, p)
+-                return@compute
 +    private fun computeAndSend(account: Int, p: SendMessagesHelper.SendMessageParams, built: Built) {
 +        computeBuilt(built) { query, result ->
-             if (result.value == null) {
-                 notify(result.error)
-                 restoreDraft(account, p)
--                return@compute
-+                return@computeBuilt
++            if (result.value != null) {
++                val composed = compose(query, result.value)
++                p.message = composed.first
++                p.entities = composed.second
              }
-             val composed = compose(query, result.value)
-             p.message = composed.first
-@@ -280,7 +423,7 @@ object Calcmula {
+-            val composed = compose(query, result.value)
+-            p.message = composed.first
+-            p.entities = composed.second
+             // the flying bubble was prepared for a message that shows up at once
+             p.sendAnimationData = null
+             processed.add(p)
+@@ -280,7 +420,7 @@ object Calcmula {
      }
  
      @JvmStatic
@@ -274,8 +281,11 @@ index 905da91aa6..caad797b85 100644
          val pending = if (!enabled() || editing != null) emptyList() else media.filter { query(it.caption).isNotEmpty() }
          if (pending.isEmpty()) {
              queue.postRunnable(body)
-@@ -297,8 +440,9 @@ object Calcmula {
-         var lastError: String? = null
+@@ -294,78 +434,20 @@ object Calcmula {
+             return
+         }
+         var left = todo.size
+-        var lastError: String? = null
          for (info in todo) {
              val typed = query(info.caption)
 -            val query = if (choice?.replacement != null && typed == choice.query) choice.replacement else typed
@@ -286,6 +296,73 @@ index 905da91aa6..caad797b85 100644
                  if (result.value != null) {
                      val composed = compose(query, result.value)
                      info.caption = composed.first
+                     info.entities = composed.second
+-                } else {
+-                    lastError = result.error
+                 }
+                 if (--left == 0) {
+-                    lastError?.let { notify(it) }
+                     queue.postRunnable(body)
+                 }
+             }
+         }
+     }
+-
+-    private fun notify(error: String?) {
+-        val text = "calcmula: " + (error?.lowercase() ?: TeleLowercase.lc("Unknown error"))
+-        val fragment = LaunchActivity.getLastFragment()
+-        if (fragment != null) {
+-            TeleToast.log("calcmula-error", text)
+-            BulletinFactory.of(fragment).createSimpleBulletin(R.raw.error, text).show()
+-        } else {
+-            Toast.makeText(ApplicationLoader.applicationContext, text, Toast.LENGTH_SHORT).show()
+-        }
+-    }
+-
+-    private fun restoreDraft(account: Int, p: SendMessagesHelper.SendMessageParams) {
+-        val original = p.message ?: return
+-        val chat = (LaunchActivity.getLastFragment() as? ChatActivity)
+-            ?.takeIf { it.currentAccount == account && it.dialogId == p.peer }
+-        // the field is cleared lazily after a send, which would wipe the restored text
+-        chat?.chatActivityEnterView?.startMessageTransition()
+-        val thread = chat?.draftThreadId ?: (p.replyToTopMsg?.id ?: 0).toLong()
+-        val controller = MediaDataController.getInstance(account)
+-
+-        var existingText = ""
+-        var existingEntities: List<TLRPC.MessageEntity> = emptyList()
+-        if (chat != null) {
+-            // an open chat keeps its live text in the field; the stored draft is stale
+-            val field = chat.chatActivityEnterView?.fieldText
+-            if (!field.isNullOrEmpty()) {
+-                val holder = arrayOf<CharSequence?>(AndroidUtilities.getTrimmedString(field))
+-                existingEntities = controller.getEntities(holder, true)
+-                existingText = holder[0]?.toString().orEmpty()
+-            }
+-        } else {
+-            val draft = controller.getDraft(p.peer, thread)
+-            if (draft != null && draft.message != null) {
+-                existingText = draft.message
+-                existingEntities = draft.entities
+-            }
+-        }
+-
+-        val text: String
+-        val entities = ArrayList<TLRPC.MessageEntity>()
+-        p.entities?.let { entities.addAll(it) }
+-        if (existingText.isEmpty()) {
+-            text = original
+-        } else {
+-            text = original + "\n" + existingText
+-            val shift = original.length + 1
+-            existingEntities.forEach { entities.add(DeletedReply.copyEntity(it, shift)) }
+-        }
+-
+-        val replyTo = p.replyToMsg
+-        val replyMessage = if (replyTo != null && !replyTo.isTopicMainMessage && replyTo.replyToForumTopic == null) replyTo.messageOwner else null
+-        controller.saveDraft(p.peer, thread, text, entities, replyMessage, p.replyQuote, null, 0, !p.searchLinks, false)
+-        chat?.applyDraftMaybe(true, true)
+-    }
+ }
 diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
 index 95460fb01d..c2796063b8 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
