@@ -696,3 +696,15 @@ Adds a `tele -> messages -> Rich messages` toggle (default off) with collapsible
 |---|
 | [`0400-feat-add-collapsible-long-rich-messages-toggle.patch`](../patches/android/0400-feat-add-collapsible-long-rich-messages-toggle.patch) |
 
+<a id="a039"></a>
+
+## A039 — Fullscreen music player
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> interface -> Playback` toggle (default off) that replaces the compact `AudioPlayerAlert` sheet with a fullscreen edge-to-edge player featuring full-bleed artwork dissolved seamlessly into a blurred ambient background, Liquid Glass transport and utility buttons, speed and repeat/shuffle controls, optional volume control, and an in-player queue overlay.
+
+| patch |
+|---|
+| [`0415-feat-add-fullscreen-music-player-with-liquid-glass-c.patch`](../patches/android/0415-feat-add-fullscreen-music-player-with-liquid-glass-c.patch) |
+
