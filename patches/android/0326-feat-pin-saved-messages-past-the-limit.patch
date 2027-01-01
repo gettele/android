@@ -4,15 +4,15 @@ Date: Sun, 15 Nov 2026 17:09:50 +0300
 Subject: [PATCH] feat: pin saved messages past the limit
 
 ---
- .../java/org/telegram/ui/DialogsActivity.java |  4 +-
- .../src/main/java/tele/helpers/LocalPins.kt   | 68 +++++++++++++++----
- 2 files changed, 55 insertions(+), 17 deletions(-)
+ .../java/org/telegram/ui/DialogsActivity.java |   4 +-
+ .../src/main/java/tele/helpers/LocalPins.kt   | 103 ++++++++++++------
+ 2 files changed, 73 insertions(+), 34 deletions(-)
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-index a0ecec9957..9826f10d51 100644
+index 7f88081fda..971b8f91f5 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-@@ -8904,7 +8904,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -8909,7 +8909,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                      maxPinnedCount = getMessagesController().config.maxPinnedDialogsCountDefault.get();
                  }
              }
@@ -21,7 +21,7 @@ index a0ecec9957..9826f10d51 100644
          }
  
          if (hasPinAction[0]) {
-@@ -9584,7 +9584,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
+@@ -9589,7 +9589,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
              } else {
                  maxPinnedCount = getUserConfig().isPremium() ? getMessagesController().config.dialogFiltersPinnedLimitPremium.get() : getMessagesController().config.dialogFiltersPinnedLimitDefault.get();
              }
@@ -31,10 +31,17 @@ index a0ecec9957..9826f10d51 100644
                      AlertsCreator.showSimpleAlert(DialogsActivity.this, LocaleController.formatString("PinFolderLimitReached", R.string.PinFolderLimitReached, LocaleController.formatPluralString("Chats", maxPinnedCount)));
                  } else {
 diff --git a/TMessagesProj/src/main/java/tele/helpers/LocalPins.kt b/TMessagesProj/src/main/java/tele/helpers/LocalPins.kt
-index ca0a6cedcd..8b39e548f1 100644
+index ca0a6cedcd..f0e432c673 100644
 --- a/TMessagesProj/src/main/java/tele/helpers/LocalPins.kt
 +++ b/TMessagesProj/src/main/java/tele/helpers/LocalPins.kt
-@@ -46,6 +46,16 @@ object LocalPins {
+@@ -1,5 +1,6 @@
+ package tele.helpers
+ 
++import org.telegram.tlgen.*
+ import android.os.SystemClock
+ import org.json.JSONArray
+ import org.json.JSONObject
+@@ -46,6 +47,16 @@ object LocalPins {
      @JvmStatic
      fun enabled(): Boolean = TeleConfig.LOCAL_PINS.value
  
@@ -51,7 +58,7 @@ index ca0a6cedcd..8b39e548f1 100644
      @Synchronized
      private fun state(account: Int): State {
          var s = states[account]
-@@ -140,7 +150,6 @@ object LocalPins {
+@@ -140,7 +151,6 @@ object LocalPins {
  
      @JvmStatic
      fun preload(account: Int) {
@@ -59,7 +66,38 @@ index ca0a6cedcd..8b39e548f1 100644
          val s = state(account)
          synchronized(s) {
              if (s.loaded || s.loading) return
-@@ -299,7 +308,11 @@ object LocalPins {
+@@ -254,7 +264,7 @@ object LocalPins {
+     // ---- the chat list and the archive ----
+ 
+     @JvmStatic
+-    fun isLocal(dialog: TLRPC.Dialog?): Boolean = dialog != null && dialog.pinned && dialog.pinnedNum < 0
++    fun isLocal(dialog: TLGen_Dialog?): Boolean = dialog != null && dialog.pinned && dialog.pinnedNum < 0
+ 
+     // the stock database never gets the marker
+     @JvmStatic
+@@ -268,17 +278,17 @@ object LocalPins {
+     }
+ 
+     @JvmStatic
+-    fun isLocalPinned(account: Int, dialog: TLRPC.Dialog?, filter: MessagesController.DialogFilter?): Boolean {
++    fun isLocalPinned(account: Int, dialog: TLGen_Dialog?, filter: MessagesController.DialogFilter?): Boolean {
+         if (dialog == null) return false
+         return if (filter != null) isFilterLocal(account, filter.id, dialog.id) else isLocal(dialog)
+     }
+ 
+-    private fun serverDialogs(mc: MessagesController, folderId: Int): List<TLRPC.Dialog> {
++    private fun serverDialogs(mc: MessagesController, folderId: Int): List<TLGen_Dialog> {
+         val dict = mc.dialogs_dict
+-        val result = ArrayList<TLRPC.Dialog>()
++        val result = ArrayList<TLGen_Dialog>()
+         for (i in 0 until dict.size()) {
+             val d = dict.valueAt(i)
+-            if (d is TLRPC.TL_dialog && d.pinned && d.pinnedNum >= 0 && d.folder_id == folderId && !mc.isPromoDialog(d.id, false)) {
++            if (d is TLGen_Dialog_dialog && d.pinned && d.pinnedNum >= 0 && d.folder_id == folderId && !mc.isPromoDialog(d.id, false)) {
+                 result.add(d)
+             }
+         }
+@@ -299,7 +309,11 @@ object LocalPins {
      fun reconcileDialogs(account: Int) {
          val s = states[account]
          if (!enabled()) {
@@ -72,7 +110,31 @@ index ca0a6cedcd..8b39e548f1 100644
              return
          }
          val state = s ?: state(account)
-@@ -361,22 +374,45 @@ object LocalPins {
+@@ -311,11 +325,11 @@ object LocalPins {
+         val mc = MessagesController.getInstance(account)
+         val dict = mc.dialogs_dict
+         var changed = false
+-        val fakes = ArrayList<TLRPC.Dialog>()
+-        val serverByFolder = arrayOf(ArrayList<TLRPC.Dialog>(), ArrayList<TLRPC.Dialog>())
++        val fakes = ArrayList<TLGen_Dialog>()
++        val serverByFolder = arrayOf(ArrayList<TLGen_Dialog>(), ArrayList<TLGen_Dialog>())
+         for (i in 0 until dict.size()) {
+             val d = dict.valueAt(i)
+-            if (d !is TLRPC.TL_dialog || !d.pinned) continue
++            if (d !is TLGen_Dialog_dialog || !d.pinned) continue
+             if (d.pinnedNum < 0) {
+                 fakes.add(d)
+             } else if (d.folder_id in 0..1 && !mc.isPromoDialog(d.id, false)) {
+@@ -345,7 +359,7 @@ object LocalPins {
+             for ((index, item) in items.withIndex()) {
+                 if (!item.local) continue
+                 val d = dict.get(item.id)
+-                if (d !is TLRPC.TL_dialog || d.folder_id != folder || (d.pinned && d.pinnedNum >= 0)) continue
++                if (d !is TLGen_Dialog_dialog || d.folder_id != folder || (d.pinned && d.pinnedNum >= 0)) continue
+                 d.pinned = true
+                 d.pinnedNum = -(index + 1)
+                 wanted.add(d.id)
+@@ -361,22 +375,45 @@ object LocalPins {
          if (changed) commit(account, state)
      }
  
@@ -89,11 +151,11 @@ index ca0a6cedcd..8b39e548f1 100644
 -                d.pinnedNum = 0
 -            }
 +            if (!isLocal(d)) continue
-+            if (d is TLRPC.TL_dialog && d.id == self) continue
++            if (d is TLGen_Dialog_dialog && d.id == self) continue
 +            d.pinned = false
 +            d.pinnedNum = 0
 +        }
-+        val dialog = if (self == 0L) null else dict.get(self) as? TLRPC.TL_dialog
++        val dialog = if (self == 0L) null else dict.get(self) as? TLGen_Dialog_dialog
 +        if (dialog == null) {
 +            s.hasFakes = false
 +            return
@@ -117,7 +179,8 @@ index ca0a6cedcd..8b39e548f1 100644
 +        s.hasFakes = true
      }
  
-     private fun mainFull(account: Int, mc: MessagesController, dialog: TLRPC.Dialog): Boolean {
+-    private fun mainFull(account: Int, mc: MessagesController, dialog: TLRPC.Dialog): Boolean {
++    private fun mainFull(account: Int, mc: MessagesController, dialog: TLGen_Dialog): Boolean {
          val premium = UserConfig.getInstance(account).isPremium
          val limit = if (dialog.folder_id == 0) {
 -            if (premium) mc.maxPinnedDialogsCountPremium else mc.maxPinnedDialogsCountDefault
@@ -125,7 +188,7 @@ index ca0a6cedcd..8b39e548f1 100644
          } else {
              if (premium) mc.maxFolderPinnedDialogsCountPremium else mc.maxFolderPinnedDialogsCountDefault
          }
-@@ -400,7 +436,7 @@ object LocalPins {
+@@ -400,7 +437,7 @@ object LocalPins {
       */
      @JvmStatic
      fun pin(account: Int, dialogId: Long, pin: Boolean, filter: MessagesController.DialogFilter?): Boolean {
@@ -134,7 +197,7 @@ index ca0a6cedcd..8b39e548f1 100644
          val s = state(account)
          if (!s.loaded) {
              preload(account)
-@@ -408,6 +444,7 @@ object LocalPins {
+@@ -408,6 +445,7 @@ object LocalPins {
          }
          val mc = MessagesController.getInstance(account)
          if (filter != null) {
@@ -142,8 +205,21 @@ index ca0a6cedcd..8b39e548f1 100644
              val scope = "f${filter.id}"
              val inMap = filter.pinnedDialogs.indexOfKey(dialogId) >= 0
              if (pin) {
-@@ -443,7 +480,7 @@ object LocalPins {
-     fun onServerPin(account: Int, dialog: TLRPC.Dialog?, pin: Boolean): Boolean {
+@@ -421,7 +459,7 @@ object LocalPins {
+             mc.onFilterUpdate(filter)
+             return true
+         }
+-        val dialog = mc.dialogs_dict.get(dialogId) as? TLRPC.TL_dialog ?: return false
++        val dialog = mc.dialogs_dict.get(dialogId) as? TLGen_Dialog_dialog ?: return false
+         val scope = "d${dialog.folder_id}"
+         if (pin) {
+             if (dialog.pinned || !mainFull(account, mc, dialog)) return false
+@@ -440,10 +478,10 @@ object LocalPins {
+ 
+     /** A stock pin or unpin of a dialog that is a local pin right now. True skips the stock one. */
+     @JvmStatic
+-    fun onServerPin(account: Int, dialog: TLRPC.Dialog?, pin: Boolean): Boolean {
++    fun onServerPin(account: Int, dialog: TLGen_Dialog?, pin: Boolean): Boolean {
          if (dialog == null) return false
          if (!isLocal(dialog)) {
 -            if (pin && !dialog.pinned && enabled()) {
@@ -151,7 +227,7 @@ index ca0a6cedcd..8b39e548f1 100644
                  state(account).lastPin[dialog.folder_id] = dialog.id to SystemClock.elapsedRealtime()
              }
              return false
-@@ -461,13 +498,14 @@ object LocalPins {
+@@ -461,13 +499,14 @@ object LocalPins {
      /** The server refused the pin order of a folder: the pin made a moment ago stays on this device. */
      @JvmStatic
      fun onReorderError(account: Int, folderId: Int, error: String?) {
@@ -163,12 +239,42 @@ index ca0a6cedcd..8b39e548f1 100644
 -            if (!s.loaded || SystemClock.elapsedRealtime() - last.second > 30_000) return@runOnUIThread
 +            if (enabled() && !s.loaded || SystemClock.elapsedRealtime() - last.second > 30_000) return@runOnUIThread
              val mc = MessagesController.getInstance(account)
-             val dialog = mc.dialogs_dict.get(last.first) as? TLRPC.TL_dialog ?: return@runOnUIThread
+-            val dialog = mc.dialogs_dict.get(last.first) as? TLRPC.TL_dialog ?: return@runOnUIThread
++            val dialog = mc.dialogs_dict.get(last.first) as? TLGen_Dialog_dialog ?: return@runOnUIThread
 +            if (!enabled() && !forced(account, dialog.id)) return@runOnUIThread
              if (!dialog.pinned || dialog.pinnedNum < 0 || dialog.folder_id != folderId) return@runOnUIThread
              dialog.pinned = false
              dialog.pinnedNum = 0
-@@ -618,7 +656,7 @@ object LocalPins {
+@@ -493,7 +532,7 @@ object LocalPins {
+ 
+     /** Called after a drag swapped two dialogs: true when the stock swap of pin numbers must be skipped. */
+     @JvmStatic
+-    fun swapped(account: Int, filter: MessagesController.DialogFilter?, first: TLRPC.Dialog, second: TLRPC.Dialog): Boolean {
++    fun swapped(account: Int, filter: MessagesController.DialogFilter?, first: TLGen_Dialog, second: TLGen_Dialog): Boolean {
+         if (!enabled()) return false
+         val s = states[account] ?: return false
+         val scope = if (filter != null) "f${filter.id}" else "d${first.folder_id}"
+@@ -509,7 +548,7 @@ object LocalPins {
+ 
+     /** The order of the pinned dialogs; 0 leaves the decision to the stock comparator. */
+     @JvmStatic
+-    fun compareMain(account: Int, first: TLRPC.Dialog, second: TLRPC.Dialog): Int {
++    fun compareMain(account: Int, first: TLGen_Dialog, second: TLGen_Dialog): Int {
+         val snap = snap(account) ?: return 0
+         if (first.folder_id != second.folder_id) return if (first.folder_id < second.folder_id) -1 else 1
+         val ranks = snap.ranks["d${first.folder_id}"] ?: return 0
+@@ -525,8 +564,8 @@ object LocalPins {
+ 
+     /** The order inside a folder tab; [Int.MIN_VALUE] leaves the decision to the stock comparator. */
+     @JvmStatic
+-    fun compareFilter(account: Int, filter: MessagesController.DialogFilter?, first: TLRPC.Dialog, second: TLRPC.Dialog): Int {
+-        if (filter == null || first is TLRPC.TL_dialogFolder || second is TLRPC.TL_dialogFolder) return NO_OPINION
++    fun compareFilter(account: Int, filter: MessagesController.DialogFilter?, first: TLGen_Dialog, second: TLGen_Dialog): Int {
++        if (filter == null || first is TLGen_Dialog_dialogFolder || second is TLGen_Dialog_dialogFolder) return NO_OPINION
+         val snap = snap(account) ?: return NO_OPINION
+         val scope = "f${filter.id}"
+         val ranks = snap.ranks[scope] ?: return NO_OPINION
+@@ -618,7 +657,7 @@ object LocalPins {
          if (pin) {
              if (topic.pinned) return false
              val server = tc.getTopics(chatId)?.filter { it.pinned && it.pinnedOrder >= 0 } ?: return false
@@ -177,7 +283,7 @@ index ca0a6cedcd..8b39e548f1 100644
              addLocal(s, scope, topicId.toLong(), server.sortedBy { it.pinnedOrder }.map { it.id.toLong() })
          } else {
              if (!isLocalTopic(topic)) return false
-@@ -764,7 +802,7 @@ object LocalPins {
+@@ -764,7 +803,7 @@ object LocalPins {
              return ids
          }
          val mc = MessagesController.getInstance(account)

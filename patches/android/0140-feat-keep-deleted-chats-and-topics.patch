@@ -13,49 +13,49 @@ Subject: [PATCH] feat: keep deleted chats and topics
  .../main/java/tele/helpers/DeletedMessages.kt |  29 +-
  .../java/tele/helpers/DeletedRetention.kt     | 129 ++++++-
  .../main/java/tele/helpers/MessageHistory.kt  |   2 +-
- .../main/java/tele/ui/settings/TeleChatRow.kt |  27 +-
+ .../main/java/tele/ui/settings/TeleChatRow.kt |  28 +-
  .../settings/TeleDeletedMessagesActivity.kt   | 109 ++++--
  .../main/java/tele/ui/settings/TeleSearch.kt  |   1 +
  .../tele/ui/settings/TeleSettingsActivity.kt  |   3 +
  .../src/main/res/values/strings_tele.xml      |   3 +
- 14 files changed, 720 insertions(+), 55 deletions(-)
+ 14 files changed, 721 insertions(+), 55 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/DeletedChats.kt
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index 2245f9a37c..6e9155fb83 100644
+index 60793ff560..428f65698f 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-@@ -4962,6 +4962,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -4992,6 +4992,9 @@ public class MessagesController extends BaseController implements NotificationCe
          }
          try { tele.helpers.TeleBadges.applyChat(currentAccount, chat); } catch (Throwable ignore) {}
-         TLRPC.Chat oldChat = chats.get(chat.id);
+         TLGen_Chat oldChat = chats.get(chat.id);
 +        if (oldChat != null) {
 +            tele.helpers.DeletedChats.chatReplacing(currentAccount, oldChat, chat);
 +        }
          if (oldChat == chat) {
              return;
          }
-@@ -18557,6 +18560,7 @@ public class MessagesController extends BaseController implements NotificationCe
-                             if (dialog == null && chat instanceof TLRPC.TL_channel && !chat.left) {
+@@ -18666,6 +18669,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                             if (dialog == null && chat instanceof TLGen_Chat_channel && !chat.left) {
                                  Utilities.stageQueue.postRunnable(() -> getChannelDifference(update.channel_id, 1, 0, null));
                              } else if (ChatObject.isNotInChat(chat) && dialog != null && !isNewsOnlyDialog(dialog.id) && (promoDialog == null || promoDialog.id != dialog.id)) {
 +                                tele.helpers.DeletedChats.noteRemoved(currentAccount, dialog.id);
                                  deleteDialog(dialog.id, 0);
                              }
-                             if (chat instanceof TLRPC.TL_channelForbidden || chat.kicked) {
-@@ -18596,6 +18600,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                             if (chat instanceof TLGen_Chat_channelForbidden || chat.kicked) {
+@@ -18703,6 +18707,7 @@ public class MessagesController extends BaseController implements NotificationCe
                              }
-                             TLRPC.Dialog dialog = dialogs_dict.get(-chat.id);
+                             TLGen_Dialog dialog = dialogs_dict.get(-chat.id);
                              if (dialog != null) {
 +                                tele.helpers.DeletedChats.noteRemoved(currentAccount, dialog.id);
                                  deleteDialog(dialog.id, 0);
                              }
                          }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
-index dedfd71b3d..0638beaa67 100644
+index 9f60be7a15..d992b98918 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
-@@ -2956,6 +2956,7 @@ public class MessagesStorage extends BaseController {
+@@ -3033,6 +3033,7 @@ public class MessagesStorage extends BaseController {
      public void removeTopic(long dialogId, long topicId) {
          storageQueue.postRunnable(() -> {
              try {
@@ -63,7 +63,7 @@ index dedfd71b3d..0638beaa67 100644
                  database.executeFast(String.format(Locale.US, "DELETE FROM topics WHERE did = %d AND topic_id = %d", dialogId, topicId)).stepThis().dispose();
                  database.executeFast(String.format(Locale.US,
                      "DELETE FROM messages_v2 WHERE uid = %d AND mid IN (" +
-@@ -2972,6 +2973,7 @@ public class MessagesStorage extends BaseController {
+@@ -3049,6 +3050,7 @@ public class MessagesStorage extends BaseController {
      public void removeTopics(long dialogId, ArrayList<Long> topicIds) {
          storageQueue.postRunnable(() -> {
              try {
@@ -71,7 +71,7 @@ index dedfd71b3d..0638beaa67 100644
                  String topics = TextUtils.join(", ", topicIds);
                  database.executeFast(String.format(Locale.US, "DELETE FROM topics WHERE did = %d AND topic_id IN (%s)", dialogId, topics)).stepThis().dispose();
                  try {
-@@ -5213,6 +5215,9 @@ public class MessagesStorage extends BaseController {
+@@ -5290,6 +5292,9 @@ public class MessagesStorage extends BaseController {
                          return;
                      }
                  }
@@ -81,7 +81,7 @@ index dedfd71b3d..0638beaa67 100644
                  if (DialogObject.isEncryptedDialog(did) || messagesOnly == 2) {
                      cursor = database.queryFinalized("SELECT data FROM messages_v2 WHERE uid = " + did);
                      ArrayList<File> filesToDelete = new ArrayList<>();
-@@ -16057,6 +16062,7 @@ public class MessagesStorage extends BaseController {
+@@ -16188,6 +16193,7 @@ public class MessagesStorage extends BaseController {
                  if (topicsToDelete != null) {
                      for (int i = 0; i < topicsToDelete.size(); i++) {
                          TopicKey topicKey = topicsToDelete.get(i);
@@ -90,10 +90,10 @@ index dedfd71b3d..0638beaa67 100644
                      }
                      getMessagesController().getTopicsController().onTopicsDeletedServerSide(topicsToDelete);
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/TopicsController.java b/TMessagesProj/src/main/java/org/telegram/messenger/TopicsController.java
-index ceae0ec403..3abfeba169 100644
+index 8234be6143..f880bc9cd0 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/TopicsController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/TopicsController.java
-@@ -842,6 +842,7 @@ public class TopicsController extends BaseController {
+@@ -846,6 +846,7 @@ public class TopicsController extends BaseController {
      }
  
      public void deleteTopics(long chatId, ArrayList<Integer> topicIds) {
@@ -953,11 +953,13 @@ index 87d254c577..e850eb8401 100644
              stream.cleanup()
          }
 diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatRow.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatRow.kt
-index a9a881c835..a26d89fbd6 100644
+index a9a881c835..d92110a7f6 100644
 --- a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatRow.kt
 +++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatRow.kt
-@@ -2,6 +2,8 @@ package tele.ui.settings
+@@ -1,7 +1,10 @@
+ package tele.ui.settings
  
++import org.telegram.tlgen.*
  import android.content.Context
  import android.graphics.Canvas
 +import android.graphics.PorterDuff
@@ -965,7 +967,7 @@ index a9a881c835..a26d89fbd6 100644
  import android.text.TextUtils
  import android.util.TypedValue
  import android.view.Gravity
-@@ -13,6 +15,9 @@ import org.telegram.messenger.AndroidUtilities
+@@ -13,6 +16,9 @@ import org.telegram.messenger.AndroidUtilities
  import org.telegram.messenger.LocaleController
  import org.telegram.messenger.MessagesController
  import org.telegram.messenger.UserObject
@@ -975,7 +977,7 @@ index a9a881c835..a26d89fbd6 100644
  import org.telegram.ui.ActionBar.Theme
  import org.telegram.ui.Components.AvatarDrawable
  import org.telegram.ui.Components.BackupImageView
-@@ -69,11 +74,11 @@ class TeleChatRow(context: Context) : FrameLayout(context) {
+@@ -69,11 +75,11 @@ class TeleChatRow(context: Context) : FrameLayout(context) {
          addView(bottom, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat(), Gravity.TOP, 78f, 38f, 14f, 0f))
      }
  
@@ -986,12 +988,12 @@ index a9a881c835..a26d89fbd6 100644
          val controller = MessagesController.getInstance(account)
 -        val user = if (dialogId > 0) controller.getUser(dialogId) else null
 -        val chat = if (dialogId < 0) controller.getChat(-dialogId) else null
-+        val user = (snapshot as? TLRPC.User) ?: if (dialogId > 0) controller.getUser(dialogId) else null
-+        val chat = (snapshot as? TLRPC.Chat) ?: if (dialogId < 0) controller.getChat(-dialogId) else null
++        val user = (snapshot as? TLGen_User) ?: if (dialogId > 0) controller.getUser(dialogId) else null
++        val chat = (snapshot as? TLGen_Chat) ?: if (dialogId < 0) controller.getChat(-dialogId) else null
          when {
              user != null && UserObject.isUserSelf(user) -> avatar.setImageDrawable(AvatarDrawable().apply { setAvatarType(AvatarDrawable.AVATAR_TYPE_SAVED) })
              user != null -> avatar.setForUserOrChat(user, AvatarDrawable(user))
-@@ -82,6 +87,20 @@ class TeleChatRow(context: Context) : FrameLayout(context) {
+@@ -82,6 +88,20 @@ class TeleChatRow(context: Context) : FrameLayout(context) {
          }
      }
  

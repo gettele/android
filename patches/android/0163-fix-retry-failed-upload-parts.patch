@@ -5,22 +5,22 @@ Subject: [PATCH] fix: retry failed upload parts
 
 ---
  .../messenger/FileUploadOperation.java        |  40 ++++-
- .../src/main/java/tele/helpers/UploadRetry.kt | 144 ++++++++++++++++++
+ .../src/main/java/tele/helpers/UploadRetry.kt | 146 ++++++++++++++++++
  .../src/main/res/values/strings_tele.xml      |   2 +
- 3 files changed, 185 insertions(+), 1 deletion(-)
+ 3 files changed, 187 insertions(+), 1 deletion(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/UploadRetry.kt
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
-index fd34edeba8..c56602cfe7 100644
+index 2c9988d717..94c425b4e1 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
-@@ -284,11 +284,38 @@ public class FileUploadOperation {
+@@ -290,11 +290,38 @@ public class FileUploadOperation {
          forceSmallFile = true;
      }
  
 +    private final tele.helpers.UploadRetry tele_retry = new tele.helpers.UploadRetry();
 +
-+    private boolean tele_retryPart(int guid, int part, TLRPC.TL_error error) {
++    private boolean tele_retryPart(int guid, int part, org.telegram.tgnet.TLRPC.TL_error error) {
 +        return state == 1 && !isEncrypted && tele_retry.onFailed(this, guid, part, error != null ? error.code : 0, error != null ? error.text : null);
 +    }
 +
@@ -29,7 +29,7 @@ index fd34edeba8..c56602cfe7 100644
 +        if (state != 1 || guid != operationGuid) {
 +            return;
 +        }
-+        TLObject request = tele.helpers.UploadRetry.request(uploadingFilePath, isBigFile, currentFileId, estimatedSize != 0 ? -1 : totalPartsCount, part, offset, size);
++        TLMethod<?> request = tele.helpers.UploadRetry.request(uploadingFilePath, isBigFile, currentFileId, estimatedSize != 0 ? -1 : totalPartsCount, part, offset, size);
 +        if (request == null) {
 +            state = 4;
 +            delegate.didFailedUploadingFile(this);
@@ -50,10 +50,10 @@ index fd34edeba8..c56602cfe7 100644
          }
  
 +        long tele_partOffset = 0;
-         final TLObject finalRequest;
+         final TLMethod<?> finalRequest;
          final int currentRequestPartNum;
  
-@@ -483,6 +510,7 @@ public class FileUploadOperation {
+@@ -489,6 +516,7 @@ public class FileUploadOperation {
                  }
              }
  
@@ -61,21 +61,21 @@ index fd34edeba8..c56602cfe7 100644
              if (nextPartFirst) {
                  stream.seek(0);
                  if (isBigFile) {
-@@ -554,6 +582,13 @@ public class FileUploadOperation {
+@@ -560,6 +588,13 @@ public class FileUploadOperation {
              return;
          }
          currentPartNum++;
 +        sendUploadRequest(finalRequest, currentRequestPartNum, currentRequestBytes, currentRequestIv, tele_partOffset);
 +    }
 +
-+    private void sendUploadRequest(final TLObject finalRequest, final int currentRequestPartNum, final int currentRequestBytes, final byte[] currentRequestIv, long partOffset) {
++    private void sendUploadRequest(final TLMethod<?> finalRequest, final int currentRequestPartNum, final int currentRequestBytes, final byte[] currentRequestIv, long partOffset) {
 +        if (!isEncrypted) {
 +            tele_retry.remember(operationGuid, currentRequestPartNum, partOffset, currentRequestBytes);
 +        }
          currentUploadRequetsCount++;
          final int requestNumFinal = requestNum++;
          final long currentRequestBytesOffset = currentRequestPartNum + currentRequestBytes;
-@@ -698,7 +733,10 @@ public class FileUploadOperation {
+@@ -704,7 +739,10 @@ public class FileUploadOperation {
                      }
                      startUploadRequests();
                  }
@@ -89,10 +89,10 @@ index fd34edeba8..c56602cfe7 100644
                  cleanup();
 diff --git a/TMessagesProj/src/main/java/tele/helpers/UploadRetry.kt b/TMessagesProj/src/main/java/tele/helpers/UploadRetry.kt
 new file mode 100644
-index 0000000000..1676e9c1f3
+index 0000000000..e171db91ab
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/tele/helpers/UploadRetry.kt
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,146 @@
 +package tele.helpers
 +
 +import android.util.SparseIntArray
@@ -106,8 +106,10 @@ index 0000000000..1676e9c1f3
 +import org.telegram.messenger.FileUploadOperation
 +import org.telegram.messenger.Utilities
 +import org.telegram.tgnet.NativeByteBuffer
-+import org.telegram.tgnet.TLObject
++import org.telegram.tgnet.TLMethod
 +import org.telegram.tgnet.TLRPC
++import org.telegram.tlgen.TLMethod_upload_saveBigFilePart
++import org.telegram.tlgen.TLMethod_upload_saveFilePart
 +import java.io.RandomAccessFile
 +
 +/**
@@ -208,7 +210,7 @@ index 0000000000..1676e9c1f3
 +
 +        /** Builds the request of a part from the file, null when the file can't give it. */
 +        @JvmStatic
-+        fun request(path: String, big: Boolean, fileId: Long, totalParts: Int, part: Int, offset: Long, size: Int): TLObject? {
++        fun request(path: String, big: Boolean, fileId: Long, totalParts: Int, part: Int, offset: Long, size: Int): TLMethod<*>? {
 +            val bytes = ByteArray(size)
 +            try {
 +                RandomAccessFile(path, "r").use {
@@ -222,14 +224,14 @@ index 0000000000..1676e9c1f3
 +            val buffer = NativeByteBuffer(size)
 +            buffer.writeBytes(bytes, 0, size)
 +            if (big) {
-+                val req = TLRPC.TL_upload_saveBigFilePart()
++                val req = TLMethod_upload_saveBigFilePart()
 +                req.file_part = part
 +                req.file_id = fileId
 +                req.file_total_parts = totalParts
 +                req.bytes = buffer
 +                return req
 +            }
-+            val req = TLRPC.TL_upload_saveFilePart()
++            val req = TLMethod_upload_saveFilePart()
 +            req.file_part = part
 +            req.file_id = fileId
 +            req.bytes = buffer

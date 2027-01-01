@@ -136,6 +136,217 @@ def scan(path, classes, layer):
     return classes
 
 
+JAVA_KEYWORDS = {
+    'abstract', 'assert', 'boolean', 'break', 'byte', 'case', 'catch', 'char', 'class', 'const',
+    'continue', 'default', 'do', 'double', 'else', 'enum', 'extends', 'final', 'finally', 'float',
+    'for', 'goto', 'if', 'implements', 'import', 'instanceof', 'int', 'interface', 'long', 'native',
+    'new', 'package', 'private', 'protected', 'public', 'return', 'short', 'static', 'strictfp',
+    'super', 'switch', 'synchronized', 'this', 'throw', 'throws', 'transient', 'try', 'void',
+    'volatile', 'while', 'true', 'false', 'null',
+}
+
+TLGEN_TYPE_HDR = re.compile(r'^(type|enum)\s+([A-Za-z0-9_.]+)\s*\{')
+TLGEN_ENTRY = re.compile(
+    r'^(?:open\s+)?(method|constructor)\s+(?:(deprecated)\s+)?([A-Za-z0-9_.]+)#([0-9a-fA-F]+)(\s*\{)?$'
+)
+TLGEN_RENAME = re.compile(r'^rename\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)$')
+TL_FLAG_TYPE = re.compile(r'^flags\.(\d+)\?')
+
+
+def default_java_name(tl_name):
+    if tl_name in JAVA_KEYWORDS:
+        return 'is' + tl_name[0].upper() + tl_name[1:]
+    return tl_name
+
+
+def tlgen_type_class(tl_type):
+    return 'TLGen_' + tl_type.replace('.', '_')
+
+
+def tlgen_ctor_class(tl_type, tl_ctor):
+    ns = tl_type.rsplit('.', 1)[0] + '.' if '.' in tl_type else ''
+    short = tl_ctor[len(ns):] if ns and tl_ctor.startswith(ns) else tl_ctor
+    return tlgen_type_class(tl_type) + '_' + short.replace('.', '_')
+
+
+def tlgen_method_class(tl_method):
+    return 'TLMethod_' + tl_method.replace('.', '_')
+
+
+def tlgen_display(tl_name):
+    if '.' in tl_name:
+        return tl_name
+    return 'TL_' + tl_name
+
+
+def load_scheme_layers(scheme_dir, max_layer):
+    """Loads layer JSONs lazily: actual layer first, older layers only for deprecated ids."""
+    cache = {}
+
+    def get_layer(n):
+        if n not in cache:
+            path = os.path.join(scheme_dir, f'{n}.json')
+            if not os.path.isfile(path):
+                cache[n] = None
+            else:
+                data = json.load(open(path, encoding='utf-8'))
+                ctors = {int(c['id']) & 0xFFFFFFFF: c for c in data.get('constructors', ())}
+                methods = {int(m['id']) & 0xFFFFFFFF: m for m in data.get('methods', ())}
+                cache[n] = (ctors, methods)
+        return cache[n]
+
+    def find_def(magic, is_method, deprecated):
+        if not deprecated:
+            layer_data = get_layer(max_layer)
+            if layer_data:
+                table = layer_data[1] if is_method else layer_data[0]
+                if magic in table:
+                    return table[magic], max_layer
+        for n in range(max_layer, 0, -1):
+            layer_data = get_layer(n)
+            if not layer_data:
+                continue
+            table = layer_data[1] if is_method else layer_data[0]
+            if magic in table:
+                return table[magic], n
+        return None, 0
+
+    return find_def
+
+
+def tlgen_optional(tl_def, renames):
+    result = {}
+    for param in tl_def.get('params', ()):
+        m = TL_FLAG_TYPE.match(param.get('type', ''))
+        if not m:
+            continue
+        raw = param['name']
+        java_name = renames.get(raw, default_java_name(raw))
+        result[java_name] = 1 << int(m.group(1))
+    return result
+
+
+def parse_tlgen_file(path):
+    """Returns a list of (kind, type_name_or_none, deprecated, tl_name, magic, renames)."""
+    entries = []
+    block_kind = None
+    block_type = None
+    entry_block = None
+    brace_depth = 0
+
+    for raw in open(path, encoding='utf-8'):
+        line = raw.split('#', 1)[0].strip() if ' #' in raw or raw.lstrip().startswith('#') else raw.strip()
+        # Preserve `#hex` on method/constructor/ignore/upgrade lines while stripping trailing `# comment`
+        if raw.lstrip().startswith('#'):
+            continue
+        line = re.sub(r'\s+#.*$', '', raw).strip()
+        if not line:
+            continue
+
+        if entry_block is not None:
+            if line == '}':
+                brace_depth -= 1
+                if brace_depth == (1 if block_type is not None else 0):
+                    entry_block = None
+                continue
+            m_ren = TLGEN_RENAME.match(line)
+            if m_ren:
+                entry_block[5][m_ren.group(1)] = m_ren.group(2)
+            if '{' in line:
+                brace_depth += line.count('{')
+            if '}' in line:
+                brace_depth -= line.count('}')
+                if brace_depth <= (1 if block_type is not None else 0):
+                    entry_block = None
+            continue
+
+        if block_type is not None and line == '}':
+            brace_depth -= 1
+            if brace_depth == 0:
+                block_kind = None
+                block_type = None
+            continue
+
+        m_hdr = TLGEN_TYPE_HDR.match(line)
+        if m_hdr:
+            block_kind = m_hdr.group(1)
+            block_type = m_hdr.group(2)
+            brace_depth += 1
+            continue
+
+        m_ent = TLGEN_ENTRY.match(line)
+        if m_ent:
+            kind = m_ent.group(1)
+            deprecated = m_ent.group(2) is not None
+            tl_name = m_ent.group(3)
+            magic = int(m_ent.group(4), 16) & 0xFFFFFFFF
+            has_block = m_ent.group(5) is not None
+            renames = {}
+            rec = (block_kind or kind, block_type, deprecated, tl_name, magic, renames)
+            if block_kind != 'enum':
+                entries.append(rec)
+            if has_block:
+                brace_depth += 1
+                entry_block = rec
+            continue
+
+        # skip ignore/shared/upgrade/etc.
+        if '{' in line:
+            brace_depth += line.count('{')
+            entry_block = ('skip', None, False, '', 0, {})
+        if '}' in line:
+            brace_depth -= line.count('}')
+
+    return entries
+
+
+def scan_tlgen(root, classes, layer_num):
+    tmproj = os.path.normpath(os.path.join(root, '..', '..', '..', '..', '..', '..'))
+    tlgen_dir = os.path.join(tmproj, 'src', 'main', 'tlgen')
+    scheme_dir = os.path.join(os.path.dirname(tmproj), 'TMessagesProj_AppTests', 'tlscheme')
+    if not (os.path.isdir(tlgen_dir) and os.path.isdir(scheme_dir) and layer_num > 0):
+        return
+    find_def = load_scheme_layers(scheme_dir, layer_num)
+    seen_fqn = {item['f'] for item in classes}
+
+    for filename, is_method in (('methods.tlgen', True), ('classes.tlgen', False)):
+        path = os.path.join(tlgen_dir, filename)
+        if not os.path.isfile(path):
+            continue
+        for kind, block_type, deprecated, tl_name, magic, renames in parse_tlgen_file(path):
+            tl_def, last_layer = find_def(magic, is_method, deprecated)
+            if not tl_def:
+                continue
+            suffix = f'_layer{last_layer}' if deprecated else ''
+            if is_method:
+                cls_name = tlgen_method_class(tl_name) + suffix
+                parent = 'TLMethod'
+            elif block_type is None:
+                cls_name = tlgen_type_class(tl_def['type']) + suffix
+                parent = 'TLObject'
+            else:
+                cls_name = tlgen_ctor_class(block_type, tl_name) + suffix
+                parent = tlgen_type_class(block_type)
+            fqn = 'org.telegram.tlgen.' + cls_name
+            if fqn in seen_fqn:
+                continue
+            seen_fqn.add(fqn)
+            display = tlgen_display(tl_name)
+            if deprecated:
+                display = display + suffix
+            item = {
+                'c': display,
+                'f': fqn,
+                'p': parent,
+                'id': magic,
+                'm': 1 if is_method else 0,
+            }
+            optional = tlgen_optional(tl_def, renames)
+            if optional:
+                item['o'] = optional
+            classes.append(item)
+
+
 def main():
     if len(sys.argv) != 3:
         print(__doc__.strip())
@@ -152,7 +363,8 @@ def main():
         for name in sorted(os.listdir(tl_dir)):
             if name.endswith('.java'):
                 scan(os.path.join(tl_dir, name), classes, layer)
-    classes.sort(key=lambda item: item['c'])
+    scan_tlgen(root, classes, layer[0])
+    classes.sort(key=lambda item: (item['c'], item['f']))
     result = {'layer': layer[0], 'classes': classes}
     with open(target, 'w', encoding='utf-8') as out:
         out.write(json.dumps(result, separators=(',', ':'), ensure_ascii=False))

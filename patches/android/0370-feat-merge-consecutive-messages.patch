@@ -7,20 +7,20 @@ Subject: [PATCH] feat: merge consecutive messages
  .../messenger/SendMessagesHelper.java         |   5 +
  .../ui/Components/ChatActivityEnterView.java  |  21 +
  .../src/main/java/tele/TeleConfig.kt          |   8 +
- .../main/java/tele/helpers/MergeMessages.kt   | 477 ++++++++++++++++++
+ .../main/java/tele/helpers/MergeMessages.kt   | 478 ++++++++++++++++++
  .../src/main/java/tele/helpers/TeleBackup.kt  |   1 +
  .../src/main/java/tele/helpers/TeleTextRu.kt  |  15 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |  15 +
  .../main/java/tele/ui/settings/TeleSearch.kt  |   9 +
  .../tele/ui/settings/TeleSettingsActivity.kt  |  70 +++
- 9 files changed, 621 insertions(+)
+ 9 files changed, 622 insertions(+)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
-index c722b2ab13..c0f54b44df 100644
+index f1665817b4..2f692b09b0 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/SendMessagesHelper.java
-@@ -4519,6 +4519,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+@@ -4511,6 +4511,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
          if (tele.helpers.Calcmula.interceptText(currentAccount, sendMessageParams)) {
              return;
          }
@@ -30,20 +30,20 @@ index c722b2ab13..c0f54b44df 100644
          final SendMessageChatArguments sendMessageChatArguments = sendMessageParams.sendMessageChatArguments != null ?
                  sendMessageParams.sendMessageChatArguments : SendMessageChatArguments.EMPTY;
          String message = sendMessageParams.message;
-@@ -12536,6 +12539,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
-         public ChatActivity.ReplyQuote replyQuote;
-         public SendMessageChatArguments sendMessageChatArguments;
-         public boolean invert_media;
+@@ -12543,6 +12546,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
+         /** the caption is the media's transcription (voice / round video), with its word timestamps if known */
+         public boolean transcribed;
+         public ArrayList<TLGen_TranscriptionTimestamp> transcription_timestamps;
 +        public boolean tele_merge;
 +        public long tele_mergeTopic;
          @Deprecated // use SendMessageChatArguments
          public String quick_reply_shortcut;
          @Deprecated // use SendMessageChatArguments
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-index 0cb47454df..56b600eab1 100644
+index 7aaf25741c..074b2d0953 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-@@ -7879,6 +7879,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -8267,6 +8267,7 @@ public class ChatActivityEnterView extends FrameLayout implements
          }
  
          tele_addCalcmulaRaw(options, containsSendMessage);
@@ -51,7 +51,7 @@ index 0cb47454df..56b600eab1 100644
          if (sendWithoutSoundButtonValue) {
              options.add(teleSoundIcon(), teleSoundText(), () -> {
                  sentFromPreview = System.currentTimeMillis();
-@@ -11746,6 +11747,24 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -12307,6 +12308,24 @@ public class ChatActivityEnterView extends FrameLayout implements
          }
      }
  
@@ -76,7 +76,7 @@ index 0cb47454df..56b600eab1 100644
      /** Calcmula: sends a "= ..." message as typed, without calculating it. */
      private void tele_addCalcmulaRaw(ItemOptions options, boolean containsSendMessage) {
          if (!containsSendMessage || messageEditText == null || !tele.helpers.Calcmula.rawAvailable(messageEditText.getText())) {
-@@ -12918,6 +12937,8 @@ public class ChatActivityEnterView extends FrameLayout implements
+@@ -13508,6 +13527,8 @@ public class ChatActivityEnterView extends FrameLayout implements
                  params.payStars = payStars;
                  params.monoForumPeer = getSendMonoForumPeerId();
                  params.suggestionParams = getSendMessageSuggestionParams();
@@ -106,12 +106,13 @@ index 5a375a62a9..49329aa04d 100644
      val ATTACH_BUTTON_LEFT = BoolItem("attach_button_left", false)
 diff --git a/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
 new file mode 100644
-index 0000000000..5dbb0ac8fc
+index 0000000000..4302d77774
 --- /dev/null
 +++ b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,478 @@
 +package tele.helpers
 +
++import org.telegram.tlgen.*
 +import android.os.Looper
 +import org.telegram.messenger.AndroidUtilities
 +import org.telegram.messenger.ChatObject
@@ -494,7 +495,7 @@ index 0000000000..5dbb0ac8fc
 +        val combined = combined(chain)
 +        val account = chain.account
 +        val controller = MessagesController.getInstance(account)
-+        val request = TLRPC.TL_messages_editMessage()
++        val request = TLMethod_messages_editMessage()
 +        request.peer = controller.getInputPeer(chain.dialogId)
 +        request.id = chain.messageId
 +        request.message = combined.text
@@ -522,7 +523,7 @@ index 0000000000..5dbb0ac8fc
 +        }
 +        val key = chain.key
 +        ConnectionsManager.getInstance(account).sendRequest(request) { response, error ->
-+            val updates = if (error == null) response as? TLRPC.Updates else null
++            val updates = if (error == null) response as? TLGen_Updates else null
 +            if (updates != null) {
 +                MessagesController.getInstance(account).processUpdates(updates, false)
 +            }

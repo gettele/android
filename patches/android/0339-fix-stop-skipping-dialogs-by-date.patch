@@ -5,16 +5,16 @@ Subject: [PATCH] fix: stop skipping dialogs by date
 
 Stock pagination picked the oldest message of a page as the getDialogs offset, including old pinned top messages: everything between that date and the real page bottom was never fetched. dialogsLoadedTillDate got poisoned the same way and sortDialogs then hid loaded old chats in every folder. Now the offset uses the oldest non-pinned top message per dialog (split for channels), and the till-date filter skips pinned dialogs and tracks channels separately.
 ---
- .../messenger/MessagesController.java         | 210 ++++++++++++++++--
+ .../messenger/MessagesController.java         | 203 ++++++++++++++++--
  .../telegram/messenger/MessagesStorage.java   |  62 ++++++
- 2 files changed, 249 insertions(+), 23 deletions(-)
+ 2 files changed, 245 insertions(+), 20 deletions(-)
 
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-index b8b20e5047..811c42e5cd 100644
+index f05efaabd1..2db47f8b8e 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
-@@ -176,8 +176,10 @@ public class MessagesController extends BaseController implements NotificationCe
-     public ArrayList<TLRPC.Dialog> dialogsGroupsOnly = new ArrayList<>();
+@@ -171,8 +171,10 @@ public class MessagesController extends BaseController implements NotificationCe
+     public ArrayList<TLGen_Dialog> dialogsGroupsOnly = new ArrayList<>();
      public DialogFilter[] selectedDialogFilter = new DialogFilter[2];
      private int dialogsLoadedTillDate = Integer.MAX_VALUE;
 +    private int dialogsLoadedTillDateChannels = Integer.MAX_VALUE;
@@ -24,7 +24,7 @@ index b8b20e5047..811c42e5cd 100644
      public int unreadUnmutedDialogs;
      public ConcurrentHashMap<Long, Integer> dialogs_read_inbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
      public ConcurrentHashMap<Long, Integer> dialogs_read_outbox_max = new ConcurrentHashMap<>(100, 1.0f, 2);
-@@ -2375,10 +2377,12 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -2377,10 +2379,12 @@ public class MessagesController extends BaseController implements NotificationCe
              }
          } else {
              sortDialogs(null);
@@ -37,7 +37,7 @@ index b8b20e5047..811c42e5cd 100644
          for (int a = 0; a < 2; a++) {
              if (selectedDialogFilter[a] == filter) {
                  sortDialogs(null);
-@@ -2388,7 +2392,106 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -2390,7 +2394,106 @@ public class MessagesController extends BaseController implements NotificationCe
          }
      }
  
@@ -144,7 +144,7 @@ index b8b20e5047..811c42e5cd 100644
          if (atBegin) {
              int order = 254;
              for (int a = 0, N = dialogFilters.size(); a < N; a++) {
-@@ -4538,8 +4641,10 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -4568,8 +4671,10 @@ public class MessagesController extends BaseController implements NotificationCe
          keptReadDialogs.clear();
          allDialogs.clear();
          dialogsLoadedTillDate = Integer.MAX_VALUE;
@@ -155,7 +155,7 @@ index b8b20e5047..811c42e5cd 100644
          dialogsCanAddUsers.clear();
          dialogsMyChannels.clear();
          dialogsMyGroups.clear();
-@@ -11134,7 +11239,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11223,7 +11328,8 @@ public class MessagesController extends BaseController implements NotificationCe
              for (int a = 0; a < resetDialogsAll.messages.size(); a++) {
                  TLRPC.Message message = resetDialogsAll.messages.get(a);
                  if (a < messagesCount) {
@@ -165,7 +165,7 @@ index b8b20e5047..811c42e5cd 100644
                          lastMessage = message;
                      }
                  }
-@@ -11294,7 +11400,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11383,7 +11489,9 @@ public class MessagesController extends BaseController implements NotificationCe
                              MessageObject messageObject = messageObjects.get(i);
                              if (messageObject != null && messageObject.messageOwner.peer_id.channel_id == 0) {
                                  dialogMessagesByIds.put(messageObject.getId(), messageObject);
@@ -176,7 +176,7 @@ index b8b20e5047..811c42e5cd 100644
                                  if (messageObject.messageOwner.random_id != 0) {
                                      dialogMessagesByRandomIds.put(messageObject.messageOwner.random_id, messageObject);
                                  }
-@@ -11372,7 +11480,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11461,7 +11569,7 @@ public class MessagesController extends BaseController implements NotificationCe
                              if (BuildVars.LOGS_ENABLED) {
                                  FileLog.d("search migrate id " + message.id + " date " + LocaleController.getInstance().getFormatterStats().format((long) message.date * 1000));
                              }
@@ -185,7 +185,7 @@ index b8b20e5047..811c42e5cd 100644
                                  lastMessage = message;
                              }
                          }
-@@ -11576,6 +11684,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11665,6 +11773,7 @@ public class MessagesController extends BaseController implements NotificationCe
                          // nothing to load, otherwise sortDialogs hides every new dialog of an empty account
                          if (folderId == 0) {
                              dialogsLoadedTillDate = Integer.MIN_VALUE;
@@ -193,7 +193,7 @@ index b8b20e5047..811c42e5cd 100644
                          }
                          dialogsEndReached.put(folderId, true);
                          serverDialogsEndReached.put(folderId, true);
-@@ -11615,14 +11724,22 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11704,14 +11813,22 @@ public class MessagesController extends BaseController implements NotificationCe
              }
  
              TLRPC.Message lastMessage = null;
@@ -217,8 +217,8 @@ index b8b20e5047..811c42e5cd 100644
 +                    }
                  }
                  if (message.peer_id.channel_id != 0) {
-                     TLRPC.Chat chat = chatsDict.get(message.peer_id.channel_id);
-@@ -11645,6 +11762,36 @@ public class MessagesController extends BaseController implements NotificationCe
+                     TLGen_Chat chat = chatsDict.get(message.peer_id.channel_id);
+@@ -11734,6 +11851,35 @@ public class MessagesController extends BaseController implements NotificationCe
                  arrayList.add(messageObject);
                  new_dialogMessage.put(did, arrayList);
              }
@@ -235,8 +235,8 @@ index b8b20e5047..811c42e5cd 100644
 +                }
 +            }
 +            for (int a = 0; a < dialogsRes.dialogs.size(); a++) {
-+                TLRPC.Dialog d = dialogsRes.dialogs.get(a);
-+                if (d.pinned || d instanceof TLRPC.TL_dialogFolder || d instanceof TLRPC.TL_dialogCommunity) {
++                TLGen_Dialog d = dialogsRes.dialogs.get(a);
++                if (d.pinned || d instanceof TLGen_Dialog_dialogFolder || d instanceof TLGen_Dialog_dialogCommunity) {
 +                    continue;
 +                }
 +                TLRPC.Message last = lastDialogMessages.get(d.id);
@@ -251,29 +251,28 @@ index b8b20e5047..811c42e5cd 100644
 +                    lastMessage = last;
 +                }
 +            }
-+            TLRPC.Message offsetMessage = folderId == 0 ? lastMessage : lastMessageChannels;
              if (!fromCache && !migrate && dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId] != -1 && loadType == 0) {
                  int totalDialogsLoadCount = getUserConfig().getTotalDialogsCount(folderId);
                  int dialogsLoadOffsetId;
-@@ -11653,12 +11800,12 @@ public class MessagesController extends BaseController implements NotificationCe
-                 long dialogsLoadOffsetChatId = 0;
-                 long dialogsLoadOffsetUserId = 0;
-                 long dialogsLoadOffsetAccess = 0;
--                if (lastMessage != null && lastMessage.id != dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId]) {
-+                if (offsetMessage != null && offsetMessage.id != dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId]) {
+@@ -11745,7 +11891,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                 TLRPC.Message offsetMessage = null;
+                 for (int a = dialogsRes.dialogs.size() - 1; a >= 0 && offsetMessage == null; a--) {
+                     TLGen_Dialog d = dialogsRes.dialogs.get(a);
+-                    if (d.pinned || d.top_message == 0) {
++                    if (d.pinned || d.top_message == 0 || d instanceof TLGen_Dialog_dialogFolder || d instanceof TLGen_Dialog_dialogCommunity) {
+                         continue;
+                     }
+                     long did = DialogObject.getPeerDialogId(d.peer);
+@@ -11758,7 +11904,7 @@ public class MessagesController extends BaseController implements NotificationCe
+                     }
+                 }
+                 if (offsetMessage == null) {
+-                    offsetMessage = lastMessage;
++                    offsetMessage = folderId == 0 ? lastMessage : lastMessageChannels;
+                 }
+                 if (offsetMessage != null && offsetMessage.id != dialogsLoadOffset[UserConfig.i_dialogsLoadOffsetId]) {
                      totalDialogsLoadCount += dialogsRes.dialogs.size();
--                    dialogsLoadOffsetId = lastMessage.id;
--                    dialogsLoadOffsetDate = lastMessage.date;
--                    if (lastMessage.peer_id.channel_id != 0) {
--                        dialogsLoadOffsetChannelId = lastMessage.peer_id.channel_id;
-+                    dialogsLoadOffsetId = offsetMessage.id;
-+                    dialogsLoadOffsetDate = offsetMessage.date;
-+                    if (offsetMessage.peer_id.channel_id != 0) {
-+                        dialogsLoadOffsetChannelId = offsetMessage.peer_id.channel_id;
-                         dialogsLoadOffsetChatId = 0;
-                         dialogsLoadOffsetUserId = 0;
-                         for (int a = 0; a < dialogsRes.chats.size(); a++) {
-@@ -11668,8 +11815,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11775,8 +11921,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                  break;
                              }
                          }
@@ -284,7 +283,7 @@ index b8b20e5047..811c42e5cd 100644
                          dialogsLoadOffsetChannelId = 0;
                          dialogsLoadOffsetUserId = 0;
                          for (int a = 0; a < dialogsRes.chats.size(); a++) {
-@@ -11679,8 +11826,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11786,8 +11932,8 @@ public class MessagesController extends BaseController implements NotificationCe
                                  break;
                              }
                          }
@@ -295,7 +294,7 @@ index b8b20e5047..811c42e5cd 100644
                          dialogsLoadOffsetChatId = 0;
                          dialogsLoadOffsetChannelId = 0;
                          for (int a = 0; a < dialogsRes.users.size(); a++) {
-@@ -11808,13 +11955,23 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -11915,13 +12061,23 @@ public class MessagesController extends BaseController implements NotificationCe
              }
  
              TLRPC.Message lastMessageFinal = lastMessage;
@@ -322,7 +321,7 @@ index b8b20e5047..811c42e5cd 100644
                  }
                  if (!isCacheLoad) {
                      applyDialogsNotificationsSettings(dialogsRes.dialogs);
-@@ -12425,7 +12582,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12532,7 +12688,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                  MessageObject newMsg = newMsgs.get(i);
                                  if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                      dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -333,7 +332,7 @@ index b8b20e5047..811c42e5cd 100644
                                      if (newMsg.messageOwner.random_id != 0) {
                                          dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                      }
-@@ -12494,7 +12653,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12601,7 +12759,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                          }
                                          if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -344,7 +343,7 @@ index b8b20e5047..811c42e5cd 100644
                                              if (newMsg.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                              }
-@@ -12535,7 +12696,9 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -12642,7 +12802,9 @@ public class MessagesController extends BaseController implements NotificationCe
                                          }
                                          if (newMsg != null && newMsg.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(newMsg.getId(), newMsg);
@@ -355,7 +354,7 @@ index b8b20e5047..811c42e5cd 100644
                                              if (newMsg.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(newMsg.messageOwner.random_id, newMsg);
                                              }
-@@ -15801,7 +15964,7 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -15917,7 +16079,7 @@ public class MessagesController extends BaseController implements NotificationCe
                                          MessageObject messageObject = messageObjects.get(i);
                                          if (messageObject != null && messageObject.messageOwner.peer_id.channel_id == 0) {
                                              dialogMessagesByIds.put(messageObject.getId(), messageObject);
@@ -364,16 +363,16 @@ index b8b20e5047..811c42e5cd 100644
                                              if (messageObject.messageOwner.random_id != 0) {
                                                  dialogMessagesByRandomIds.put(messageObject.messageOwner.random_id, messageObject);
                                              }
-@@ -20867,7 +21030,7 @@ public class MessagesController extends BaseController implements NotificationCe
-             TLRPC.Dialog d = allDialogs.get(a);
-             if (d instanceof TLRPC.TL_dialog) {
+@@ -21017,7 +21179,7 @@ public class MessagesController extends BaseController implements NotificationCe
+             TLGen_Dialog d = allDialogs.get(a);
+             if (d instanceof TLGen_Dialog_dialog) {
                  ArrayList<MessageObject> messageObjects = dialogMessage.get(d.id);
 -                if (messageObjects != null) {
 +                if (messageObjects != null && !d.pinned) {
                      int maxDate = Integer.MIN_VALUE;
                      for (int i = 0; i < messageObjects.size(); ++i) {
                          MessageObject message = messageObjects.get(i);
-@@ -20876,7 +21039,8 @@ public class MessagesController extends BaseController implements NotificationCe
+@@ -21026,7 +21188,8 @@ public class MessagesController extends BaseController implements NotificationCe
                          }
                      }
                      if (maxDate > Integer.MIN_VALUE) {
@@ -384,10 +383,10 @@ index b8b20e5047..811c42e5cd 100644
                          }
                      }
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
-index 14ded30b13..f8e9916ca8 100644
+index e9fde8fedd..bb8934d866 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
 +++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java
-@@ -3354,6 +3354,68 @@ public class MessagesStorage extends BaseController {
+@@ -3431,6 +3431,68 @@ public class MessagesStorage extends BaseController {
          return dialogs;
      }
  
