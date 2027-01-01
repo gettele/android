@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 01:59:40 +0300
+Subject: [PATCH] fix: wrap round video progress around dual-camera pip
+
+---
+ .../utils/roundvideo/RoundVideoRenderer.java  | 91 ++++++++++++++++---
+ 1 file changed, 80 insertions(+), 11 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/utils/roundvideo/RoundVideoRenderer.java b/TMessagesProj/src/main/java/org/telegram/utils/roundvideo/RoundVideoRenderer.java
+index 12da15460c..d6dbcb406e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/utils/roundvideo/RoundVideoRenderer.java
++++ b/TMessagesProj/src/main/java/org/telegram/utils/roundvideo/RoundVideoRenderer.java
+@@ -211,13 +211,13 @@ public final class RoundVideoRenderer {
+      * edge, so notches and tips keep the same gap; the plain round's circle of radius {@code size / 2 - inset}.
+      */
+     public Path getInsetOutline(float x, float y, float size, float inset) {
+-        shadow.update(state.shape, x, y, size, inset);
++        shadow.update(state, x, y, size, inset);
+         return shadow.path;
+     }
+ 
+     /** The whole progress track: the silhouette inset like {@link #getInsetOutline}. */
+     public Path getTrack(float x, float y, float size, float inset) {
+-        track.update(state.shape, x, y, size, inset);
++        track.update(state, x, y, size, inset);
+         return track.path;
+     }
+ 
+@@ -227,7 +227,7 @@ public final class RoundVideoRenderer {
+      * converts back by its angle around the centre.
+      */
+     public void trackProgress(float x, float y, float size, float inset, float progress, Path out) {
+-        track.update(state.shape, x, y, size, inset);
++        track.update(state, x, y, size, inset);
+         final float[] points = track.points;
+         final int samples = RoundVideoShapes.SAMPLES;
+         final float steps = Math.max(0, Math.min(1, progress)) * samples;
+@@ -247,7 +247,7 @@ public final class RoundVideoRenderer {
+ 
+     /** Point of the track at {@code progress}, where {@link #trackProgress} ends: x, y into {@code out}. */
+     public void trackPoint(float x, float y, float size, float inset, float progress, float[] out) {
+-        track.update(state.shape, x, y, size, inset);
++        track.update(state, x, y, size, inset);
+         final float[] points = track.points;
+         final int samples = RoundVideoShapes.SAMPLES;
+         final float steps = (progress - (float) Math.floor(progress)) * samples;
+@@ -265,7 +265,7 @@ public final class RoundVideoRenderer {
+         steps -= (float) Math.floor(steps / samples) * samples;
+         final int a = Math.min(samples - 1, (int) steps), b = (a + 1) % samples;
+         final float fraction = steps - a;
+-        final float ra = RoundVideoShapes.mixedRadius(state.shape, a), rb = RoundVideoShapes.mixedRadius(state.shape, b);
++        final float ra = silhouetteRadius(state, a), rb = silhouetteRadius(state, b);
+         return ra + (rb - ra) * fraction;
+     }
+ 
+@@ -296,7 +296,7 @@ public final class RoundVideoRenderer {
+         for (int i = 0; i < 2; i++) {
+             layerPath(state.layers[i], x, y, size, layerPaths[i]);
+         }
+-        RoundVideoShapes.contour(state.shape, x + size / 2, y + size / 2, size, contour);
++        silhouetteContour(state, x + size / 2, y + size / 2, size, contour);
+         toPath(contour, outline);
+         built.set(state);
+         builtX = x;
+@@ -305,6 +305,51 @@ public final class RoundVideoRenderer {
+         hasBuilt = true;
+     }
+ 
++    private static boolean hasActivePip(RoundVideoState state) {
++        for (int k = 0; k < state.layers.length; k++) {
++            final RoundVideoState.Layer layer = state.layers[k];
++            if (layer.window > 0.2f && layer.size > 0 && state.isDrawn(k)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** Distance along ray {@code i} to the outer edge of the main shape union any active dual-camera PiP circle. */
++    private static float silhouetteRadius(RoundVideoState state, int i) {
++        float r = RoundVideoShapes.mixedRadius(state.shape, i);
++        final float ux = RoundVideoShapes.cos(i), uy = RoundVideoShapes.sin(i);
++        for (int k = 0; k < state.layers.length; k++) {
++            final RoundVideoState.Layer layer = state.layers[k];
++            if (layer.window <= 0.2f || layer.size <= 0 || !state.isDrawn(k)) {
++                continue;
++            }
++            final float dx = layer.cx - 0.5f, dy = layer.cy - 0.5f;
++            final float pr = layer.size * 0.5f;
++            final float proj = dx * ux + dy * uy;
++            final float perpSq = dx * dx + dy * dy - proj * proj;
++            if (perpSq < pr * pr) {
++                final float exit = proj + (float) Math.sqrt(pr * pr - perpSq);
++                if (exit > r) {
++                    r = exit;
++                }
++            }
++        }
++        return r;
++    }
++
++    private static void silhouetteContour(RoundVideoState state, float cx, float cy, float size, float[] out) {
++        if (!hasActivePip(state)) {
++            RoundVideoShapes.contour(state.shape, cx, cy, size, out);
++            return;
++        }
++        for (int i = 0; i < RoundVideoShapes.SAMPLES; i++) {
++            final float r = silhouetteRadius(state, i) * size;
++            out[i * 2] = cx + r * RoundVideoShapes.cos(i);
++            out[i * 2 + 1] = cy + r * RoundVideoShapes.sin(i);
++        }
++    }
++
+     /** Closed polyline through the contour points of {@link RoundVideoShapes#contour}. */
+     static void toPath(float[] points, Path out) {
+         out.rewind();
+@@ -325,22 +370,46 @@ public final class RoundVideoRenderer {
+         private final float[] edge = new float[RoundVideoShapes.SAMPLES * 2];
+         private final float[] offset = new float[RoundVideoShapes.SAMPLES * 2];
+         private final float[] shape = new float[RoundVideoShapes.COUNT];
++        private final float[] pipCx = new float[2];
++        private final float[] pipCy = new float[2];
++        private final float[] pipR = new float[2];
+         private float x, y, size, inset;
+         private boolean valid;
+ 
+-        void update(float[] weights, float x, float y, float size, float inset) {
+-            if (valid && this.x == x && this.y == y && this.size == size && this.inset == inset && Arrays.equals(shape, weights)) {
++        void update(RoundVideoState state, float x, float y, float size, float inset) {
++            boolean samePip = valid;
++            if (samePip) {
++                for (int k = 0; k < 2; k++) {
++                    final RoundVideoState.Layer layer = state.layers[k];
++                    final boolean active = layer.window > 0.2f && layer.size > 0 && state.isDrawn(k);
++                    final float lx = active ? layer.cx : 0;
++                    final float ly = active ? layer.cy : 0;
++                    final float lr = active ? layer.size : 0;
++                    if (pipCx[k] != lx || pipCy[k] != ly || pipR[k] != lr) {
++                        samePip = false;
++                        break;
++                    }
++                }
++            }
++            if (samePip && this.x == x && this.y == y && this.size == size && this.inset == inset && Arrays.equals(shape, state.shape)) {
+                 return;
+             }
+             final float cx = x + size / 2, cy = y + size / 2;
+             if (inset <= 0 || size <= 2 * inset) {
+-                RoundVideoShapes.contour(weights, cx, cy, Math.max(0, size - 2 * inset), points);
++                silhouetteContour(state, cx, cy, Math.max(0, size - 2 * inset), points);
+             } else {
+-                RoundVideoShapes.contour(weights, cx, cy, size, edge);
++                silhouetteContour(state, cx, cy, size, edge);
+                 offsetInwards(edge, cx, cy, inset, offset, points);
+             }
+             toPath(points, path);
+-            System.arraycopy(weights, 0, shape, 0, shape.length);
++            System.arraycopy(state.shape, 0, shape, 0, shape.length);
++            for (int k = 0; k < 2; k++) {
++                final RoundVideoState.Layer layer = state.layers[k];
++                final boolean active = layer.window > 0.2f && layer.size > 0 && state.isDrawn(k);
++                pipCx[k] = active ? layer.cx : 0;
++                pipCy[k] = active ? layer.cy : 0;
++                pipR[k] = active ? layer.size : 0;
++            }
+             this.x = x;
+             this.y = y;
+             this.size = size;

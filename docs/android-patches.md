@@ -678,7 +678,7 @@ Adds a glass folder tabs bar below the `For you / Added` switcher on the News `A
 
 **Type:** `original` · **Status:** `active`
 
-Adds a `tele -> profiles and ids -> Appearance` toggle (default off, Android 13+) to enable orbiting AGSL gift bubbles around profile avatars independently of `SharedConfig.profileNewDesign`, plus a hidden `DISABLE_PROFILE_GIFT_BUBBLES` config item to force flat gifts when bubbles become stock default.
+Adds a `tele -> profiles and ids -> Appearance` toggle (default off): `Disable profile gift bubbles` on high-performance devices to restore flat pinned gifts and the previous profile header/tabs layout, or `Profile gift bubbles` on other Android 13+ devices to opt in to orbiting AGSL gift bubbles.
 
 | patch |
 |---|
@@ -707,4 +707,16 @@ Adds a `tele -> interface -> Playback` toggle (default off) that replaces the co
 | patch |
 |---|
 | [`0415-feat-add-fullscreen-music-player-with-liquid-glass-c.patch`](../patches/android/0415-feat-add-fullscreen-music-player-with-liquid-glass-c.patch) |
+
+<a id="a040"></a>
+
+## A040 — Disable pinch zoom in media grids
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> interface -> Lists` toggle (default off) that disables `GridZoomController` pinch-to-zoom column resizing in shared media, the attachment gallery and bot previews, and restores the standard 3-column gallery layout (4 on wide screens).
+
+| patch |
+|---|
+| [`0418-feat-disable-pinch-zoom-in-media-grids.patch`](../patches/android/0418-feat-disable-pinch-zoom-in-media-grids.patch) |
 

@@ -5,11 +5,11 @@ Subject: [PATCH] feat: improve round video controls
 
 ---
  .../messenger/camera/CameraSession.java       |  20 +
- .../java/org/telegram/ui/ChatActivity.java    |  20 +
- .../ui/Components/ChatActivityEnterView.java  | 127 ++-
- .../ui/Components/InstantCameraView2.java     | 118 ++-
+ .../java/org/telegram/ui/ChatActivity.java    |  23 +
+ .../ui/Components/ChatActivityEnterView.java  | 129 ++-
+ .../ui/Components/InstantCameraView2.java     | 144 +++-
  .../ui/Components/InstantCameraViewBase.java  |  15 +
- .../round/RoundVideoCameraController.java     | 234 ++++-
+ .../round/RoundVideoCameraController.java     | 310 ++++++-
  .../recorder/round/RoundVideoGlProcessor.java |  16 +-
  .../recorder/round/RoundVideoSession.java     |  78 +-
  .../src/main/java/tele/TeleConfig.kt          |   4 +
@@ -19,7 +19,7 @@ Subject: [PATCH] feat: improve round video controls
  .../src/main/java/tele/helpers/TeleTextRu.kt  |   3 +
  .../src/main/java/tele/helpers/TeleTextUk.kt  |   3 +
  .../tele/ui/settings/TeleSettingsActivity.kt  |   6 +
- 15 files changed, 1648 insertions(+), 35 deletions(-)
+ 15 files changed, 1748 insertions(+), 42 deletions(-)
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoom.kt
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoomLenses.kt
  create mode 100644 TMessagesProj/src/main/java/tele/helpers/RoundZoomPolicy.kt
@@ -56,7 +56,7 @@ index 0fce940062..da51c28136 100644
          currentZoom = value;
          if (isVideo && Camera.Parameters.FLASH_MODE_ON.equals(currentFlashMode)) {
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
-index 5e996dba37..a60bbf785c 100644
+index 5e996dba37..38ac6a3de9 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java
 @@ -2579,6 +2579,23 @@ public class ChatActivity extends BaseFragment implements
@@ -93,8 +93,18 @@ index 5e996dba37..a60bbf785c 100644
          if (chatActivityEnterView != null && chatActivityEnterView.isRecordLocked()) {
              if (invoked) {
                  final AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), themeDelegate);
+@@ -40377,6 +40397,9 @@ public class ChatActivity extends BaseFragment implements
+         if (animatorSearchResultAsListVisibility.getValue()) {
+             return false;
+         }
++        if (chatActivityEnterView != null && chatActivityEnterView.teleCancelRoundVideoPreview(false)) {
++            return false;
++        }
+         return swipeBackEnabled && (forwardingPreviewView == null || !forwardingPreviewView.isShowing())
+             && (quickShareSelectorOverlay == null || !quickShareSelectorOverlay.isActive());
+     }
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
-index 671a42678f..f1ca58ed8a 100644
+index 671a42678f..def24ce497 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java
 @@ -338,6 +338,12 @@ public class ChatActivityEnterView extends FrameLayout implements
@@ -305,6 +315,15 @@ index 671a42678f..f1ca58ed8a 100644
          } else if (id == NotificationCenter.recordPaused) {
              recordingAudioVideo = false;
              audioToSend = null;
+@@ -20918,7 +21008,7 @@ public class ChatActivityEnterView extends FrameLayout implements
+     }
+ 
+     public boolean swipeToBackEnabled() {
+-        if (recordingAudioVideo) {
++        if (recordingAudioVideo || teleRoundPreview) {
+             return false;
+         }
+         if (isInVideoMode() && recordedAudioPanel != null && recordedAudioPanel.getVisibility() == View.VISIBLE) {
 @@ -22904,6 +22994,25 @@ public class ChatActivityEnterView extends FrameLayout implements
          }
  
@@ -332,7 +351,7 @@ index 671a42678f..f1ca58ed8a 100644
  
  
 diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
-index edd17253a0..2afd88d498 100644
+index edd17253a0..84744bffbb 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/InstantCameraView2.java
 @@ -80,6 +80,9 @@ import org.telegram.utils.roundvideo.RoundVideoDualLayout;
@@ -493,6 +512,17 @@ index edd17253a0..2afd88d498 100644
          // the composer may have moved since the last layout; a new recording starts with the row
          // the last send's flight leaves the circle turned, lifted and moved
          cameraContainer.setRotation(0f);
+@@ -699,8 +797,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+             if (child instanceof ImageView) ((ImageView) child).setImageAlpha(255);
+         }
+         if (!fromPaused) { // a press starts the recording: never locked yet, whatever the composer still remembers
+-            lockGateK = 1f;
+-            setLockGate(false, false);
++            lockGateK = tele_previewOnly ? 0f : 1f;
++            setLockGate(tele_previewOnly, false);
+         }
+         startAnimation(true, fromPaused);
+     }
 @@ -716,6 +814,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
          } else {
              dispatchAnimationState(open, fromPaused);
@@ -517,17 +547,67 @@ index edd17253a0..2afd88d498 100644
          // Refused once the result was delivered: the recording is being sent.
          final boolean fromPreview = isPaused(); // deleted from the preview (the trash), not cancelled
          if (session == null || !session.cancel()) return;
-@@ -2243,6 +2344,9 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -999,6 +1100,10 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+     /** A drag anywhere off the circle and the controls turns the dial (the hand off the frame); a tap there still does
+      *  nothing. */
+     private void vmAnywhereZoom(MotionEvent event) {
++        if (TeleConfig.ROUND_ZOOM.getValue()) {
++            anywhereZoom = false;
++            return;
++        }
+         final int am = event.getActionMasked();
+         if (am == MotionEvent.ACTION_DOWN) {
+             anywhereZoom = session != null && stateInfo != null && stateInfo.canControlCamera() && !dualOn && event.getPointerCount() == 1;
+@@ -1659,6 +1764,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+             // would hold the zoom where it was until the lift)
+             zoomRatioShown = Math.max(1f, Math.min(max, ratio));
+             zoomProgress = (zoomRatioShown - 1f) / (max - 1f);
++            tele_zoomRatio = zoomRatioShown;
+             session.setZoom(zoomProgress);
+             return;
+         }
+@@ -1667,6 +1773,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+         zoomDialAnimator.addUpdateListener(a -> {
+             zoomRatioShown = (float) Math.exp((float) a.getAnimatedValue());
+             zoomProgress = (zoomRatioShown - 1f) / (max - 1f);
++            tele_zoomRatio = zoomRatioShown;
+             session.setZoom(zoomProgress);
+         });
+         zoomDialAnimator.setDuration(260);
+@@ -1687,8 +1794,10 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+         if (zoomDialAnimator != null) zoomDialAnimator.cancel();
+         zoomRatioShown = (float) Math.exp(k * Math.log(max));
+         zoomProgress = (zoomRatioShown - 1f) / (max - 1f);
++        tele_zoomRatio = zoomRatioShown;
+         session.setZoom(zoomProgress);
+-        if (!dualOn) zoomDial.holdDial(zoomRatioShown);
++        if (!dualOn && !TeleConfig.ROUND_ZOOM.getValue()) zoomDial.holdDial(zoomRatioShown);
++        if (tele_roundZoom != null) tele_roundZoom.syncRatio(tele_zoomRatio);
+     }
+ 
+     /** The video's bottom edge in window coordinates (NaN when not laid out). */
+@@ -2243,10 +2352,19 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
          ) {
              capabilities = cameraCapabilities;
              zoomDial.setMaxRatio(Math.min(10f, cameraCapabilities.getMaximumZoomRatio()));
 +            if (tele_previewOnly) {
 +                hideInitialPlaceholder();
++                if (currentShape != 0 && !shapeLoopPosted) {
++                    session.setShapeRadii(RoundVideoShapes.profile(currentShape).clone());
++                    setShownShape(currentShape == 0 ? null : RoundVideoShapes.profile(currentShape).clone());
++                }
++                pipWasOut = false;
++                pushPip();
 +            }
              if (cameraCapabilities.getActiveFacing() != null) {
                  SharedSettings.roundVideoLastCamera.set(cameraCapabilities.getActiveFacing());
              }
-@@ -2488,6 +2592,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+-            if (isDualRuledOut()) updateDualAvailability();
++            updateDualAvailability();
+             updateButtons();
+         }
+ 
+@@ -2488,6 +2606,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
          session.armFlip();
          if (session.setCameraFacing(facing)) {
              flipGlyph.spin();
@@ -536,7 +616,7 @@ index edd17253a0..2afd88d498 100644
          }
      }
  
-@@ -2721,6 +2827,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -2721,6 +2841,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                  && capabilities != null
                  && capabilities.getFlashType() != RoundVideoSession.FlashType.NONE);
          updateFlashIcon();
@@ -544,16 +624,27 @@ index edd17253a0..2afd88d498 100644
      }
  
      private void togglePreviewMuted() {
-@@ -2788,6 +2895,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -2743,6 +2864,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+             return true; // the PiP takes its own touches
+         }
+         if (event.getPointerCount() == 1 && !pinchZoomActive && !dualOn
++                && !TeleConfig.ROUND_ZOOM.getValue()
+                 && stateInfo.canControlCamera() && zoomDial.handleTouch(event)) {
+             return true;
+         }
+@@ -2787,7 +2909,10 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+                             1f
                      );
              session.setZoom(zoomProgress);
-             if (!dualOn) zoomDial.holdDial(1f + zoomProgress * (Math.max(1.01f, maximumZoomRatio) - 1f));
+-            if (!dualOn) zoomDial.holdDial(1f + zoomProgress * (Math.max(1.01f, maximumZoomRatio) - 1f));
 +            tele_zoomRatio = 1f + zoomProgress * (maximumZoomRatio - 1f);
++            zoomRatioShown = Math.max(1f, tele_zoomRatio);
++            if (!dualOn && !TeleConfig.ROUND_ZOOM.getValue()) zoomDial.holdDial(zoomRatioShown);
 +            if (tele_roundZoom != null) tele_roundZoom.syncRatio(tele_zoomRatio);
              return true;
          }
          if (event.getActionMasked() == MotionEvent.ACTION_POINTER_UP && pinchZoomActive) {
-@@ -2829,6 +2938,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
+@@ -2829,6 +2954,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
          zoomResetAnimator.addUpdateListener(animation -> {
              zoomProgress = (float) animation.getAnimatedValue();
              if (session != null) session.setZoom(zoomProgress);
@@ -599,7 +690,7 @@ index 8cdf38b89e..511e032ba4 100644
      public abstract void startAnimation(boolean open, boolean fromPaused);
  
 diff --git a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
-index c9fdbdbff7..f646f45a11 100644
+index c9fdbdbff7..a90aba7fa9 100644
 --- a/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
 +++ b/TMessagesProj/src/main/java/org/telegram/utils/recorder/round/RoundVideoCameraController.java
 @@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
@@ -649,7 +740,7 @@ index c9fdbdbff7..f646f45a11 100644
          frameRateFallbackAttempted = false;
          firstFrameReceived = false;
          firstFrameRecoveryAttempted = false;
-@@ -382,6 +394,62 @@ final class RoundVideoCameraController {
+@@ -382,6 +394,79 @@ final class RoundVideoCameraController {
          maybeOpenCamera();
      }
  
@@ -667,8 +758,11 @@ index c9fdbdbff7..f646f45a11 100644
 +        previewOnly = true;
 +        dualActiveMode = false;
 +        dualPairSupported = false;
-+        dualDisabled = true;
++        dualDisabled = false;
++        activeInputSecondary = false;
 +        frameRateFallbackAttempted = false;
++        firstFrameReceived = false;
++        firstFrameRecoveryAttempted = false;
 +        commonStartRecorder = null;
 +        previewTransformEnabled = true;
 +        segmentStartedNs = SystemClock.elapsedRealtimeNanos();
@@ -688,7 +782,11 @@ index c9fdbdbff7..f646f45a11 100644
 +            this.writer = writer;
 +            this.timelineOffsetUs = 0;
 +            previewOnly = false;
++            activeInputSecondary = false;
++            firstFrameReceived = false;
++            firstFrameRecoveryAttempted = false;
 +            closeCaptureSession();
++            closeWarmCaptureSession();
 +            if (glProcessor != null) {
 +                glProcessor.stop();
 +                glProcessor = null;
@@ -697,11 +795,21 @@ index c9fdbdbff7..f646f45a11 100644
 +            recordingSurface = null;
 +            secondaryRecordingSurface = null;
 +            try {
-+                createRecordingPipelineWithFallback();
 +                if (cameraDevice == null) {
 +                    maybeOpenCamera();
 +                } else {
-+                    createCaptureSession();
++                    prepareDualActiveSupport();
++                    createRecordingPipelineWithFallback();
++                    openStandbyCameraIfNeeded();
++                    if (dualActiveMode) {
++                        if (isStandbyOpening() || warmCameraDevice == null) {
++                            diagnostics.log("active camera ready; waiting for dual peer before sessions");
++                        } else {
++                            createDualCaptureSessions();
++                        }
++                    } else {
++                        createCaptureSession();
++                    }
 +                }
 +            } catch (Exception e) {
 +                reportError(e);
@@ -712,7 +820,7 @@ index c9fdbdbff7..f646f45a11 100644
      boolean setCameraFacing(@NonNull RoundVideoSession.CameraFacing facing) {
          requestedFacing = facing;
          Handler handler = cameraHandler;
-@@ -506,6 +574,7 @@ final class RoundVideoCameraController {
+@@ -506,6 +591,7 @@ final class RoundVideoCameraController {
      }
  
      boolean setZoom(float progress) {
@@ -720,7 +828,7 @@ index c9fdbdbff7..f646f45a11 100644
          zoomProgress = clamp(progress, 0f, 1f);
          Handler handler = cameraHandler;
          if (!active || handler == null) return false;
-@@ -514,6 +583,32 @@ final class RoundVideoCameraController {
+@@ -514,6 +600,32 @@ final class RoundVideoCameraController {
          return true;
      }
  
@@ -753,7 +861,7 @@ index c9fdbdbff7..f646f45a11 100644
      boolean setTorchEnabled(boolean enabled) {
          Handler handler = cameraHandler;
          if (!active || handler == null) return false;
-@@ -574,6 +669,7 @@ final class RoundVideoCameraController {
+@@ -574,6 +686,7 @@ final class RoundVideoCameraController {
          diagnostics.log("camera segment stop requested");
          handler.post(() -> {
              active = false;
@@ -761,7 +869,7 @@ index c9fdbdbff7..f646f45a11 100644
              cancelCommonStartWait();
              if (recorder != null) {
                  long stopPresentationTimeUs = recorder.requestStop();
-@@ -598,6 +694,7 @@ final class RoundVideoCameraController {
+@@ -598,6 +711,7 @@ final class RoundVideoCameraController {
      void release() {
          released = true;
          active = false;
@@ -769,7 +877,7 @@ index c9fdbdbff7..f646f45a11 100644
          previewView.setSurfaceTextureListener(null);
          previewView.removeOnLayoutChangeListener(layoutChangeListener);
          Handler handler = cameraHandler;
-@@ -753,12 +850,17 @@ final class RoundVideoCameraController {
+@@ -753,12 +867,17 @@ final class RoundVideoCameraController {
  
      private final Runnable applyZoomRunnable = this::applyZoomRequest;
  
@@ -788,7 +896,7 @@ index c9fdbdbff7..f646f45a11 100644
              if (!active || switchingCamera || captureSession == null
                      || !activeDualSessionConfigured) {
                  return;
-@@ -865,7 +967,7 @@ final class RoundVideoCameraController {
+@@ -865,7 +984,7 @@ final class RoundVideoCameraController {
              return;
          }
          if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -797,12 +905,12 @@ index c9fdbdbff7..f646f45a11 100644
              reportError(new SecurityException("Audio recording permission is not granted"));
              return;
          }
-@@ -873,14 +975,25 @@ final class RoundVideoCameraController {
+@@ -873,14 +992,32 @@ final class RoundVideoCameraController {
              switchSelectionStartedNs = SystemClock.elapsedRealtimeNanos();
              selectCameraAndSizes(requestedFacing);
              long selectionElapsedMs = elapsedMs(switchSelectionStartedNs);
 -            if (cameraDevice == null && recorder == null) {
-+            if (cameraDevice == null && recorder == null && glProcessor == null && !previewOnly) {
++            if (cameraDevice == null && recorder == null && glProcessor == null) {
                  prepareDualActiveSupport();
              }
              SurfaceTexture previewTexture = previewView.getSurfaceTexture();
@@ -812,20 +920,27 @@ index c9fdbdbff7..f646f45a11 100644
 -            if (recorder == null) {
 +            if (previewOnly) {
 +                if (glProcessor == null) {
-+                    createPreviewPipeline();
++                    createPreviewPipelineWithFallback();
 +                } else {
 +                    glProcessor.updateInputConfiguration(
 +                            recordingSize,
 +                            sourceCropSize,
 +                            isCameraTimestampRealtime()
 +                    );
++                    if (!dualActiveMode && activeInputSecondary) {
++                        activeInputSecondary = false;
++                        glProcessor.setSecondaryInputActive(false);
++                    }
 +                    recordingSurface = glProcessor.getCameraSurface();
++                    secondaryRecordingSurface = dualActiveMode
++                            ? glProcessor.getSecondaryCameraSurface()
++                            : null;
 +                }
 +            } else if (recorder == null) {
                  createRecordingPipelineWithFallback();
              } else if (glProcessor != null) {
                  glProcessor.updateInputConfiguration(
-@@ -1008,6 +1121,51 @@ final class RoundVideoCameraController {
+@@ -1008,6 +1145,101 @@ final class RoundVideoCameraController {
          } else {
              secondaryRecordingSurface = null;
          }
@@ -838,6 +953,10 @@ index c9fdbdbff7..f646f45a11 100644
 +    private void createPreviewPipeline() {
 +        if (previewSurface == null) {
 +            throw new IllegalStateException("Preview surface is unavailable");
++        }
++        final int frameRate = encoderFrameRate > 0 ? encoderFrameRate : activeFrameRate.getValue();
++        if (frameHeight == 0) {
++            frameHeight = chooseFrameHeight(frameRate);
 +        }
 +        previewOutputReader = ImageReader.newInstance(
 +                outputSize,
@@ -853,7 +972,7 @@ index c9fdbdbff7..f646f45a11 100644
 +                recordingSize,
 +                previewOutputReader.getSurface(),
 +                previewSurface,
-+                false,
++                dualActiveMode,
 +                outputSize,
 +                sourceCropSize,
 +                isCameraTimestampRealtime(),
@@ -863,11 +982,57 @@ index c9fdbdbff7..f646f45a11 100644
 +                null,
 +                callback::onError
 +        );
++        glProcessor.setFirstFrameListener(() -> {
++            firstFrameReceived = true;
++            Handler handler = cameraHandler;
++            if (handler != null) handler.removeCallbacks(firstFrameTimeoutRunnable);
++        });
 +        appliedDisplayRotation = displayRotationDegrees();
 +        glProcessor.setDisplayRotation(appliedDisplayRotation);
++        glProcessor.setShapeRadii(shapeRadii);
++        glProcessor.setPreviewShapeByView(previewShapeByView);
 +        recordingSurface = glProcessor.start();
-+        secondaryRecordingSurface = null;
++        if (dualActiveMode) {
++            CameraSelection secondarySelection = selectionForFacing(
++                    selectedFacing == RoundVideoSession.CameraFacing.FRONT
++                            ? RoundVideoSession.CameraFacing.BACK
++                            : RoundVideoSession.CameraFacing.FRONT
++            );
++            if (secondarySelection == null) {
++                throw new IllegalStateException("Secondary camera selection is unavailable");
++            }
++            glProcessor.configureSecondaryInput(
++                    secondarySelection.recordingSize,
++                    secondarySelection.sourceCropSize,
++                    isCameraTimestampRealtime(secondarySelection.characteristics)
++            );
++            secondaryRecordingSurface = glProcessor.getSecondaryCameraSurface();
++        } else {
++            secondaryRecordingSurface = null;
++        }
 +        postPreviewTransform();
++    }
++
++    private void createPreviewPipelineWithFallback() {
++        try {
++            createPreviewPipeline();
++        } catch (RuntimeException e) {
++            if (!dualActiveMode) throw e;
++            diagnostics.log("camera dual-active fallback: reason=GL preview pipeline initialization failed"
++                    + ", error=" + e);
++            if (glProcessor != null) {
++                glProcessor.stop();
++                glProcessor = null;
++            }
++            closePreviewOutputReader();
++            recordingSurface = null;
++            secondaryRecordingSurface = null;
++            dualActiveMode = false;
++            dualPairSupported = false;
++            dualDisabled = true;
++            frameHeight = 0;
++            createPreviewPipeline();
++        }
 +    }
 +
 +    private void closePreviewOutputReader() {
@@ -877,7 +1042,7 @@ index c9fdbdbff7..f646f45a11 100644
      }
  
      private void createRecordingPipelineWithFallback() throws IOException {
-@@ -1045,6 +1203,7 @@ final class RoundVideoCameraController {
+@@ -1045,6 +1277,7 @@ final class RoundVideoCameraController {
          standbyTorchEnabled = false;
          torchVerificationPending = false;
          zoomProgress = 0f;
@@ -885,7 +1050,7 @@ index c9fdbdbff7..f646f45a11 100644
          callback.onCameraSwitchStarted(facing);
          cameraSwitchStartedNs = SystemClock.elapsedRealtimeNanos();
          diagnostics.log("camera device switch started: from=" + activeFacing + ", to=" + facing);
-@@ -1149,7 +1308,7 @@ final class RoundVideoCameraController {
+@@ -1149,7 +1382,7 @@ final class RoundVideoCameraController {
                  + ", standbyId=" + warmCameraDevice.getId()
                  + ", input=" + (activeInputSecondary ? 1 : 0)
                  + ", elapsedMs=" + elapsedMs(cameraSwitchStartedNs));
@@ -894,7 +1059,7 @@ index c9fdbdbff7..f646f45a11 100644
          callback.onConfigured(
                  new CameraInfo(
                          activeFacing,
-@@ -1638,7 +1797,8 @@ final class RoundVideoCameraController {
+@@ -1638,7 +1871,8 @@ final class RoundVideoCameraController {
          try {
              captureSessionRequestedNs = SystemClock.elapsedRealtimeNanos();
              diagnostics.log("capture session requested: recording=" + recordingSize
@@ -904,7 +1069,16 @@ index c9fdbdbff7..f646f45a11 100644
              device.createCaptureSession(
                      Arrays.asList(recordingSurface),
                      sessionCallback,
-@@ -1693,7 +1853,7 @@ final class RoundVideoCameraController {
+@@ -1679,7 +1913,7 @@ final class RoundVideoCameraController {
+                                     firstFrameTimeoutRunnable,
+                                     FIRST_FRAME_TIMEOUT_MS
+                             );
+-                        } else {
++                        } else if (!previewOnly) {
+                             // A first frame that raced a recovery was dropped with its session.
+                             startRecordingAfterFirstFrame();
+                         }
+@@ -1693,7 +1927,7 @@ final class RoundVideoCameraController {
                                  + ", segmentElapsedMs=" + elapsedMs(segmentStartedNs)
                                  + (wasSwitch ? ", switchPath=SEQUENTIAL"
                                  + ", switchElapsedMs=" + elapsedMs(cameraSwitchStartedNs) : ""));
@@ -913,7 +1087,7 @@ index c9fdbdbff7..f646f45a11 100644
                          callback.onConfigured(
                                  new CameraInfo(
                                          activeFacing,
-@@ -1709,6 +1869,8 @@ final class RoundVideoCameraController {
+@@ -1709,6 +1943,8 @@ final class RoundVideoCameraController {
                              completePendingDualSwitchIfReady();
                          } else if (requestedFacing != activeFacing) {
                              switchCameraIfNeeded(requestedFacing);
@@ -922,7 +1096,7 @@ index c9fdbdbff7..f646f45a11 100644
                          }
                      } catch (Exception e) {
                          if (dualActiveMode) {
-@@ -1833,7 +1995,16 @@ final class RoundVideoCameraController {
+@@ -1833,7 +2069,16 @@ final class RoundVideoCameraController {
          CameraCaptureSession session = captureSession;
          if (!active || session == null || cameraDevice == null) return;
          try {
@@ -940,7 +1114,7 @@ index c9fdbdbff7..f646f45a11 100644
              submitRepeatingRequest();
          } catch (IllegalStateException e) {
              if (dualActiveMode) {
-@@ -2124,16 +2295,15 @@ final class RoundVideoCameraController {
+@@ -2124,16 +2369,15 @@ final class RoundVideoCameraController {
  
      private void applyZoom(@NonNull CaptureRequest.Builder builder) {
          // Zoom is applied only after dual-active ended, see applyZoomRequest().
@@ -960,7 +1134,7 @@ index c9fdbdbff7..f646f45a11 100644
          Rect activeArray = characteristics == null
                  ? null
                  : characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-@@ -2267,6 +2437,10 @@ final class RoundVideoCameraController {
+@@ -2267,6 +2511,10 @@ final class RoundVideoCameraController {
          cameraId = selectedId;
          selectedFacing = facing;
          characteristics = selectedCharacteristics;
@@ -971,7 +1145,7 @@ index c9fdbdbff7..f646f45a11 100644
          activeFrameRate = frameRatePlan.frameRate;
          activeFpsRange = frameRatePlan.fpsRange;
          frameRateFallbackAttempted = false;
-@@ -2334,6 +2508,10 @@ final class RoundVideoCameraController {
+@@ -2334,6 +2582,10 @@ final class RoundVideoCameraController {
          cameraId = selection.id;
          selectedFacing = selection.facing;
          characteristics = selection.characteristics;
@@ -982,7 +1156,7 @@ index c9fdbdbff7..f646f45a11 100644
          recordingSize = selection.recordingSize;
          sourceCropSize = selection.sourceCropSize;
          activeCameraResolution = selection.cameraResolution;
-@@ -2483,13 +2661,20 @@ final class RoundVideoCameraController {
+@@ -2483,13 +2735,20 @@ final class RoundVideoCameraController {
      }
  
      private float readMaximumZoomRatio(@NonNull CameraCharacteristics cameraCharacteristics) {
@@ -1007,7 +1181,7 @@ index c9fdbdbff7..f646f45a11 100644
          }
          return clamp(maximum, 1f, MAXIMUM_UI_ZOOM_RATIO);
      }
-@@ -2520,8 +2705,15 @@ final class RoundVideoCameraController {
+@@ -2520,8 +2779,15 @@ final class RoundVideoCameraController {
              @NonNull CameraCandidate current,
              @NonNull RoundVideoSession.CameraFacing facing
      ) {
@@ -1025,7 +1199,7 @@ index c9fdbdbff7..f646f45a11 100644
                  && !hasFlashUnit(current.characteristics);
      }
  
-@@ -2797,6 +2989,11 @@ final class RoundVideoCameraController {
+@@ -2797,6 +3063,11 @@ final class RoundVideoCameraController {
          if (rotation != appliedDisplayRotation) postToCameraThread(this::applyDisplayRotation);
      }
  
@@ -1037,7 +1211,7 @@ index c9fdbdbff7..f646f45a11 100644
      /** Rotation of the display from the device's natural orientation, in degrees. */
      private int displayRotationDegrees() {
          Display display = previewView.getDisplay();
-@@ -2860,6 +3057,7 @@ final class RoundVideoCameraController {
+@@ -2860,6 +3131,7 @@ final class RoundVideoCameraController {
              glProcessor.stop();
              glProcessor = null;
          }
