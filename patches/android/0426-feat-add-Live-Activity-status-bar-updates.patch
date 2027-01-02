@@ -1,0 +1,2035 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 26 Dec 2026 01:28:24 +0300
+Subject: [PATCH] feat: add Live Activity status bar updates
+
+---
+ TMessagesProj/src/main/AndroidManifest.xml    |   10 +
+ .../telegram/messenger/ApplicationLoader.java |    1 +
+ .../telegram/messenger/FileLoadOperation.java |    8 +
+ .../org/telegram/messenger/FileLoader.java    |   67 +
+ .../messenger/FileUploadOperation.java        |   12 +
+ .../src/main/java/tele/TeleConfig.kt          |   18 +
+ TMessagesProj/src/main/java/tele/TeleHooks.kt |    9 +
+ .../java/tele/helpers/TeleLiveActivity.kt     | 1343 +++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   60 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   60 +
+ .../ui/settings/TeleLiveActivitySettings.kt   |  216 +++
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   32 +
+ 12 files changed, 1836 insertions(+)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleLiveActivity.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/settings/TeleLiveActivitySettings.kt
+
+diff --git a/TMessagesProj/src/main/AndroidManifest.xml b/TMessagesProj/src/main/AndroidManifest.xml
+index 7c19d1378e..02a711a3fe 100644
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -62,6 +62,7 @@
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.READ_PHONE_NUMBERS" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
++    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS"/>
+     <uses-permission android:name="android.permission.DETECT_SCREEN_CAPTURE"/>
+ 
+     <uses-permission android:name="com.sec.android.provider.badge.permission.READ"/>
+@@ -1160,6 +1161,15 @@
+             android:exported="false"
+             android:foregroundServiceType="dataSync"
+         />
++        <service
++            android:name="tele.helpers.TeleLiveActivity$Service"
++            android:exported="false"
++            android:foregroundServiceType="dataSync"
++        />
++        <receiver
++            android:name="tele.helpers.TeleLiveActivity$Receiver"
++            android:exported="false"
++        />
+ 
+         <uses-library android:name="com.sec.android.app.multiwindow" android:required="false" />
+         <meta-data android:name="com.sec.android.support.multiwindow" android:value="true" />
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+index 5923aaedf0..72a9605703 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -267,6 +267,7 @@ public class ApplicationLoader extends Application {
+             }
+         }
+         tele.helpers.PunctualScheduled.start();
++        tele.helpers.TeleLiveActivity.init();
+ 
+         ApplicationLoader app = (ApplicationLoader) ApplicationLoader.applicationContext;
+         app.initPushServices();
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
+index f4f2b85e54..2acfcdf1f0 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoadOperation.java
+@@ -1351,6 +1351,14 @@ public class FileLoadOperation {
+         return paused;
+     }
+ 
++    public boolean teleIsActivelyDownloading() {
++        return state == stateDownloading && !paused && !isPreloadVideoOperation;
++    }
++
++    public long teleDownloadedBytes() {
++        return downloadedBytes;
++    }
++
+     public void setIsPreloadVideoOperation(boolean value) {
+         if (isPreloadVideoOperation == value || value && totalBytesCount <= preloadMaxBytes) {
+             return;
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoader.java
+index dd155ceaaa..6609cf5905 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileLoader.java
+@@ -216,6 +216,73 @@ public class FileLoader extends BaseController {
+ 
+ 
+     private final ConcurrentHashMap<String, FileLoadOperation> loadOperationPaths = new ConcurrentHashMap<>();
++
++    public long[] teleUploadStats() {
++        long count = 0, uploaded = 0, total = 0;
++        for (FileUploadOperation op : uploadOperationPaths.values()) {
++            count++;
++            uploaded += op.teleUploadedBytes();
++            total += op.getTotalFileSize();
++        }
++        for (FileUploadOperation op : uploadOperationPathsEnc.values()) {
++            count++;
++            uploaded += op.teleUploadedBytes();
++            total += op.getTotalFileSize();
++        }
++        return new long[] { count, uploaded, total };
++    }
++
++    public String teleFirstUploadName() {
++        for (FileUploadOperation op : uploadOperationPaths.values()) {
++            String name = op.teleFileName();
++            if (name != null && !name.isEmpty()) {
++                return name;
++            }
++        }
++        for (FileUploadOperation op : uploadOperationPathsEnc.values()) {
++            String name = op.teleFileName();
++            if (name != null && !name.isEmpty()) {
++                return name;
++            }
++        }
++        return null;
++    }
++
++    public long[] teleDownloadStats(java.util.Set<String> trackedNames) {
++        if (trackedNames == null || trackedNames.isEmpty()) {
++            return new long[] { 0, 0, 0 };
++        }
++        long count = 0, downloaded = 0, total = 0;
++        for (FileLoadOperation op : loadOperationPaths.values()) {
++            if (!op.teleIsActivelyDownloading()) {
++                continue;
++            }
++            String name = op.getFileName();
++            if (name == null || !trackedNames.contains(name)) {
++                continue;
++            }
++            count++;
++            downloaded += op.teleDownloadedBytes();
++            total += op.totalBytesCount;
++        }
++        return new long[] { count, downloaded, total };
++    }
++
++    public String teleFirstDownloadName(java.util.Set<String> trackedNames) {
++        if (trackedNames == null || trackedNames.isEmpty()) {
++            return null;
++        }
++        for (FileLoadOperation op : loadOperationPaths.values()) {
++            if (!op.teleIsActivelyDownloading()) {
++                continue;
++            }
++            String name = op.getFileName();
++            if (name != null && trackedNames.contains(name)) {
++                return name;
++            }
++        }
++        return null;
++    }
+     private final ConcurrentHashMap<String, LoadOperationUIObject> loadOperationPathsUI = new ConcurrentHashMap<>(10, 1, 2);
+     private final HashMap<String, Long> uploadSizes = new HashMap<>();
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java b/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
+index 94c425b4e1..9405aa4215 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/FileUploadOperation.java
+@@ -116,6 +116,18 @@ public class FileUploadOperation {
+         return Math.max(totalFileSize, estimatedSize);
+     }
+ 
++    public long teleUploadedBytes() {
++        return uploadedBytesCount;
++    }
++
++    public String teleFileName() {
++        if (uploadingFilePath == null) {
++            return null;
++        }
++        int slash = uploadingFilePath.lastIndexOf('/');
++        return slash >= 0 ? uploadingFilePath.substring(slash + 1) : uploadingFilePath;
++    }
++
+     public void setDelegate(FileUploadOperationDelegate fileUploadOperationDelegate) {
+         delegate = fileUploadOperationDelegate;
+     }
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index a7154485aa..698458232a 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -464,6 +464,24 @@ object TeleConfig {
+     @JvmField
+     val EQUALIZER_GAINS = StringItem("equalizer_gains", "")
+     @JvmField
++    val LIVE_ACTIVITY = BoolItem("live_activity", false)
++    @JvmField
++    val LIVE_ACTIVITY_ALWAYS = BoolItem("live_activity_always", false)
++    @JvmField
++    val LIVE_ACTIVITY_UPLOADS = BoolItem("live_activity_uploads", true)
++    @JvmField
++    val LIVE_ACTIVITY_DOWNLOADS = BoolItem("live_activity_downloads", true)
++    @JvmField
++    val LIVE_ACTIVITY_MUSIC = BoolItem("live_activity_music", false)
++    @JvmField
++    val LIVE_ACTIVITY_MESSAGES = BoolItem("live_activity_messages", false)
++    @JvmField
++    val LIVE_ACTIVITY_STATUS = BoolItem("live_activity_status", true)
++    @JvmField
++    val LIVE_ACTIVITY_ACTIONS = BoolItem("live_activity_actions", true)
++    @JvmField
++    val LIVE_ACTIVITY_TOGGLES = StringItem("live_activity_toggles", "ghost")
++    @JvmField
+     val STICKER_SIZE = IntItem("sticker_size", 100)
+     @JvmField
+     val HIDE_CHANNEL_BOTTOM_BAR = BoolItem("hide_channel_bottom_bar", false)
+diff --git a/TMessagesProj/src/main/java/tele/TeleHooks.kt b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+index ad17c558fa..5aec1ee9aa 100644
+--- a/TMessagesProj/src/main/java/tele/TeleHooks.kt
++++ b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+@@ -206,6 +206,15 @@ object TeleHooks {
+         if (item === TeleConfig.EQUALIZER_ENABLED || item === TeleConfig.EQUALIZER_PRESET || item === TeleConfig.EQUALIZER_GAINS) {
+             tele.helpers.TeleEqualizer.onConfigChanged()
+         }
++        if (item === TeleConfig.LIVE_ACTIVITY || item === TeleConfig.LIVE_ACTIVITY_ALWAYS || item === TeleConfig.LIVE_ACTIVITY_UPLOADS ||
++            item === TeleConfig.LIVE_ACTIVITY_DOWNLOADS || item === TeleConfig.LIVE_ACTIVITY_MUSIC || item === TeleConfig.LIVE_ACTIVITY_MESSAGES ||
++            item === TeleConfig.LIVE_ACTIVITY_STATUS || item === TeleConfig.LIVE_ACTIVITY_ACTIONS || item === TeleConfig.LIVE_ACTIVITY_TOGGLES ||
++            item === TeleConfig.AVATAR_SHAPE ||
++            item === TeleConfig.GHOST_MODE || item === TeleConfig.STREAMER_MODE || item === TeleConfig.HIDE_PHONE_IN_PROFILES ||
++            item === TeleConfig.ONLINE_NOTIFY || item === TeleConfig.SILENT_BY_DEFAULT || item === TeleConfig.INVISIBLE_STORIES ||
++            item === TeleConfig.EQUALIZER_ENABLED || item === TeleConfig.KEEP_DELETED_MESSAGES || item === TeleConfig.LOWERCASE_INTERFACE) {
++            tele.helpers.TeleLiveActivity.onConfigChanged()
++        }
+         if (item === TeleConfig.AUTO_UPDATE) {
+             tele.helpers.TeleUpdater.onAutoUpdateChanged()
+         }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleLiveActivity.kt b/TMessagesProj/src/main/java/tele/helpers/TeleLiveActivity.kt
+new file mode 100644
+index 0000000000..e8a7358987
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleLiveActivity.kt
+@@ -0,0 +1,1343 @@
++package tele.helpers
++
++import org.telegram.tlgen.*
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.content.pm.ServiceInfo
++import android.graphics.Bitmap
++import android.graphics.BitmapShader
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Matrix
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.Rect
++import android.graphics.RectF
++import android.graphics.Shader
++import android.graphics.Typeface
++import android.graphics.drawable.Icon
++import android.os.Build
++import android.os.Bundle
++import android.os.IBinder
++import android.os.PowerManager
++import android.os.SystemClock
++import android.provider.Settings
++import androidx.annotation.RawRes
++import androidx.core.app.NotificationCompat
++import androidx.core.app.NotificationManagerCompat
++import androidx.core.app.ServiceCompat
++import androidx.core.content.ContextCompat
++import org.telegram.messenger.AccountInstance
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.DialogObject
++import org.telegram.messenger.DownloadController
++import org.telegram.messenger.FileLoader
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.ImageLoader
++import org.telegram.messenger.MediaController
++import org.telegram.messenger.MediaDataController
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.MessagesController
++import org.telegram.messenger.MessagesStorage
++import org.telegram.messenger.NotificationCenter
++import org.telegram.messenger.NotificationsController
++import org.telegram.messenger.R
++import org.telegram.messenger.UserConfig
++import org.telegram.messenger.UserObject
++import org.telegram.messenger.Utilities
++import org.telegram.tgnet.ConnectionsManager
++import org.telegram.tgnet.TLRPC
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.AvatarDrawable
++import org.telegram.ui.Components.RLottieNative
++import org.telegram.ui.LaunchActivity
++import tele.TeleConfig
++import tele.TeleHooks
++import java.io.File
++import java.util.Locale
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.atomic.AtomicBoolean
++
++/**
++ * Live Activity (status bar chip + live card):
++ * - On Android 16+ (API 36+, including Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS):
++ *   uses native Android Promoted Ongoing Notifications (Live Updates) with `setShortCriticalText`,
++ *   `android.requestPromotedOngoing`, colored `Notification.ProgressStyle`, and tele mascot art.
++ * - On Android 12–15: falls back cleanly to a silent ongoing notification.
++ */
++object TeleLiveActivity {
++
++    private const val CHANNEL_ID = "tele_live_activity_v1"
++    private const val NOTIFICATION_ID = 0x54_45_4C_45 // "TELE"
++    private const val TICK_MS = 1000L
++    private const val IDLE_REFRESH_MS = 10_000L
++    private const val MUSIC_PAUSE_GRACE_MS = 60_000L
++    private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
++    private const val TELE_ACCENT = 0xFF2AABEE.toInt()
++    private const val STICKER_PACK = "teleAndroidBubbleStickers"
++
++    internal const val ACTION_TOGGLE_GHOST = "tele.live.TOGGLE_GHOST"
++    internal const val ACTION_TOGGLE_PREFIX = "tele.live.TOGGLE."
++    internal const val ACTION_STOP_PREVIEW = "tele.live.STOP_PREVIEW"
++    internal const val ACTION_MUSIC_PREV = "tele.live.MUSIC_PREV"
++    internal const val ACTION_MUSIC_TOGGLE = "tele.live.MUSIC_TOGGLE"
++    internal const val ACTION_MUSIC_NEXT = "tele.live.MUSIC_NEXT"
++    const val MAX_QUICK_TOGGLES = 3
++
++    data class QuickToggleSpec(
++        val key: String,
++        val title: String,
++        val shortLabel: String,
++        val item: tele.BoolItem
++    )
++
++    @JvmField
++    val QUICK_TOGGLES: List<QuickToggleSpec> = listOf(
++        QuickToggleSpec("ghost", "Ghost mode", "Ghost", TeleConfig.GHOST_MODE),
++        QuickToggleSpec("streamer", "Streamer mode", "Streamer", TeleConfig.STREAMER_MODE),
++        QuickToggleSpec("hide_phones", "Hide phone numbers", "Phones", TeleConfig.HIDE_PHONE_IN_PROFILES),
++        QuickToggleSpec("online_notify", "Notify when people come online", "Online", TeleConfig.ONLINE_NOTIFY),
++        QuickToggleSpec("silent", "Silent by default", "Silent", TeleConfig.SILENT_BY_DEFAULT),
++        QuickToggleSpec("invisible_stories", "Invisible stories", "Stories", TeleConfig.INVISIBLE_STORIES),
++        QuickToggleSpec("equalizer", "Equalizer", "EQ", TeleConfig.EQUALIZER_ENABLED),
++        QuickToggleSpec("keep_deleted", "Keep deleted messages", "Deleted", TeleConfig.KEEP_DELETED_MESSAGES),
++        QuickToggleSpec("lowercase", "Lowercase interface", "Lowercase", TeleConfig.LOWERCASE_INTERFACE)
++    )
++
++    @JvmStatic
++    fun selectedQuickToggleKeys(): List<String> {
++        val raw = TeleConfig.LIVE_ACTIVITY_TOGGLES.value
++        val valid = QUICK_TOGGLES.mapTo(HashSet()) { it.key }
++        val result = ArrayList<String>()
++        for (part in raw.split(',')) {
++            val key = part.trim()
++            if (key.isNotEmpty() && key in valid && key !in result) {
++                result.add(key)
++                if (result.size >= MAX_QUICK_TOGGLES) break
++            }
++        }
++        return result
++    }
++
++    @JvmStatic
++    fun toggleQuickButton(key: String): Boolean {
++        val current = ArrayList(selectedQuickToggleKeys())
++        if (current.contains(key)) {
++            current.remove(key)
++        } else {
++            if (current.size >= MAX_QUICK_TOGGLES) return false
++            current.add(key)
++        }
++        TeleConfig.set(TeleConfig.LIVE_ACTIVITY_TOGGLES, current.joinToString(","))
++        TeleHooks.onConfigChanged(TeleConfig.LIVE_ACTIVITY_TOGGLES)
++        return true
++    }
++
++    private fun selectedQuickToggleSpecs(): List<QuickToggleSpec> {
++        val keys = selectedQuickToggleKeys()
++        return keys.mapNotNull { key -> QUICK_TOGGLES.firstOrNull { it.key == key } }
++    }
++
++    private var initialized = false
++    @Volatile
++    private var serviceRunning = false
++    @Volatile
++    private var notificationPosted = false
++    private var sessionStartedWallMs = 0L
++    private var wasPaused = false
++    private var backgroundSince = 0L
++    private var lastNotifyAt = 0L
++
++    private var newMessagesCount = 0
++    private var newMessageAccount = 0
++    private var newMessageDialogId = 0L
++    private var newMessageId = 0
++    private var newMessageTitle: String? = null
++    private var newMessageBody: String? = null
++
++    private var musicPausedSince = 0L
++    private var lastMusicId = 0
++
++    private var previewUntil = 0L
++    private var previewStarted = 0L
++    @Volatile
++    private var lastPromotable = false
++
++    private val listeners = CopyOnWriteArrayList<Runnable>()
++
++    private enum class Mood(val packIndex: Int, @param:RawRes val rawFallback: Int, val frameFraction: Float) {
++        UPDATING(33, R.raw.tele_mascot_happy, 0.35f),
++        VIBING(20, R.raw.tele_mascot_love, 0.35f),
++        GHOST(30, R.raw.tele_mascot_wink, 0.35f),
++        STREAMER(31, R.raw.tele_mascot_wink, 0.35f),
++        MESSAGE(5, R.raw.tele_mascot_surprised, 0.35f),
++        OFFLINE(12, R.raw.tele_mascot_confused, 0.35f),
++        IDLE(3, R.raw.tele_mascot_happy, 0.35f)
++    }
++
++    private data class TransferInfo(
++        val count: Int,
++        val doneBytes: Long,
++        val totalBytes: Long,
++        val displayName: String?
++    ) {
++        val percent: Int
++            get() = if (totalBytes > 0L) ((doneBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else -1
++    }
++
++    /** Lazy bitmap cache for tele mascot stickers (pack first, bundled res/raw fallback). */
++    private object MascotArt {
++        private val packBitmaps = ConcurrentHashMap<String, Bitmap>()
++        private val fallbackBitmaps = ConcurrentHashMap<String, Bitmap>()
++        private val inflight = ConcurrentHashMap.newKeySet<String>()
++        private val packRequested = AtomicBoolean(false)
++        @Volatile
++        private var lastPackAttemptAt = 0L
++        @Volatile
++        private var packSet: TLRPC.TL_messages_stickerSet? = null
++
++        fun get(context: Context, mood: Mood, sizePx: Int, alignBottom: Boolean = false): Bitmap? {
++            val key = "${mood.name}_${sizePx}_${if (alignBottom) "b" else "c"}"
++            packBitmaps[key]?.let { return it }
++
++            ensurePackLoaded()
++            val set = packSet
++            if (set != null && mood.packIndex in set.documents.indices) {
++                val doc = set.documents[mood.packIndex]
++                val account = UserConfig.selectedAccount
++                val fl = FileLoader.getInstance(account)
++                val cached = fl.getPathToAttach(doc, true)
++                val regular = fl.getPathToAttach(doc, false)
++                val file = when {
++                    cached != null && cached.exists() && cached.length() > 0L -> cached
++                    regular != null && regular.exists() && regular.length() > 0L -> regular
++                    else -> null
++                }
++                if (file != null) {
++                    decodeFromFileAsync(key, file, mood.frameFraction, sizePx, alignBottom)
++                } else {
++                    val dlKey = "dl_${mood.name}"
++                    if (inflight.add(dlKey)) {
++                        AndroidUtilities.runOnUIThread {
++                            runCatching {
++                                fl.loadFile(doc, set, FileLoader.PRIORITY_HIGH, 1)
++                            }
++                        }
++                    }
++                }
++            }
++
++            fallbackBitmaps[key]?.let { return it }
++            decodeFromRawAsync(context.applicationContext, key, mood.rawFallback, mood.frameFraction, sizePx, alignBottom)
++            return null
++        }
++
++        private fun ensurePackLoaded() {
++            if (packSet != null) return
++            val now = SystemClock.elapsedRealtime()
++            if (now - lastPackAttemptAt < 15_000L) return
++            if (!packRequested.compareAndSet(false, true)) return
++            val account = UserConfig.selectedAccount
++            if (!UserConfig.getInstance(account).isClientActivated) {
++                packRequested.set(false)
++                return
++            }
++            lastPackAttemptAt = now
++            AndroidUtilities.runOnUIThread {
++                runCatching {
++                    val input = TLGen_InputStickerSet_inputStickerSetShortName().apply { short_name = STICKER_PACK }
++                    MediaDataController.getInstance(account).getStickerSet(input, 0, false) { set ->
++                        if (set != null && set.documents.isNotEmpty()) {
++                            packSet = set
++                            lastNotifyAt = 0L
++                            update()
++                        } else {
++                            packRequested.set(false)
++                        }
++                    }
++                }.onFailure { packRequested.set(false) }
++            }
++        }
++
++        private fun decodeFromFileAsync(key: String, file: File, fraction: Float, sizePx: Int, alignBottom: Boolean) {
++            val tag = "pack_$key"
++            if (!inflight.add(tag)) return
++            Utilities.globalQueue.postRunnable {
++                try {
++                    val native = RLottieNative.createFromFile(file.absolutePath) ?: return@postRunnable
++                    try {
++                        val bmp = renderFrame(native, fraction, sizePx, alignBottom)
++                        if (bmp != null) {
++                            packBitmaps[key] = bmp
++                            AndroidUtilities.runOnUIThread {
++                                lastNotifyAt = 0L
++                                update()
++                            }
++                        }
++                    } finally {
++                        native.recycle()
++                    }
++                } catch (e: Throwable) {
++                    FileLog.e(e)
++                } finally {
++                    inflight.remove(tag)
++                }
++            }
++        }
++
++        private fun decodeFromRawAsync(context: Context, key: String, @RawRes rawRes: Int, fraction: Float, sizePx: Int, alignBottom: Boolean) {
++            val tag = "raw_$key"
++            if (!inflight.add(tag)) return
++            Utilities.globalQueue.postRunnable {
++                try {
++                    val json = context.resources.openRawResource(rawRes).bufferedReader().use { it.readText() }
++                    val native = RLottieNative.createFromRawJson(json) ?: return@postRunnable
++                    try {
++                        val bmp = renderFrame(native, fraction, sizePx, alignBottom)
++                        if (bmp != null) {
++                            fallbackBitmaps[key] = bmp
++                            AndroidUtilities.runOnUIThread {
++                                lastNotifyAt = 0L
++                                update()
++                            }
++                        }
++                    } finally {
++                        native.recycle()
++                    }
++                } catch (e: Throwable) {
++                    FileLog.e(e)
++                } finally {
++                    inflight.remove(tag)
++                }
++            }
++        }
++
++        private fun renderFrame(native: RLottieNative, fraction: Float, sizePx: Int, alignBottom: Boolean): Bitmap? {
++            val count = native.frameCount.coerceAtLeast(1)
++            val frame = ((count - 1) * fraction).toInt().coerceIn(0, count - 1)
++            val raw = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++            val res = native.getFrame(frame, raw, true)
++            if (res < 0) {
++                raw.recycle()
++                return null
++            }
++            if (!alignBottom) return raw
++            val shifted = alignBottomForTracker(raw, sizePx)
++            raw.recycle()
++            return shifted
++        }
++
++        /**
++         * ProgressStyle positions tracker icons slightly above the bar centerline;
++         * strip transparent bottom padding and anchor the mascot flush to the bottom
++         * with ~22% top headroom so the orb sits cleanly on the progress bar.
++         */
++        private fun alignBottomForTracker(src: Bitmap, sizePx: Int): Bitmap {
++            val w = src.width
++            val h = src.height
++            val pixels = IntArray(w * h)
++            src.getPixels(pixels, 0, w, 0, 0, w, h)
++            var minX = w
++            var minY = h
++            var maxX = -1
++            var maxY = -1
++            for (y in 0 until h) {
++                val row = y * w
++                for (x in 0 until w) {
++                    if ((pixels[row + x] ushr 24) > 16) {
++                        if (x < minX) minX = x
++                        if (x > maxX) maxX = x
++                        if (y < minY) minY = y
++                        if (y > maxY) maxY = y
++                    }
++                }
++            }
++            val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++            val canvas = Canvas(out)
++            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++            if (maxX < minX || maxY < minY) {
++                canvas.drawBitmap(src, 0f, 0f, paint)
++                return out
++            }
++            val contentW = (maxX - minX + 1).toFloat()
++            val contentH = (maxY - minY + 1).toFloat()
++            val maxW = sizePx * 0.86f
++            val maxH = sizePx * 0.78f
++            val scale = minOf(maxW / contentW, maxH / contentH)
++            val dstW = (contentW * scale).toInt().coerceAtLeast(1)
++            val dstH = (contentH * scale).toInt().coerceAtLeast(1)
++            val dstLeft = (sizePx - dstW) / 2
++            val dstBottom = sizePx
++            val dstTop = dstBottom - dstH
++            canvas.drawBitmap(src, Rect(minX, minY, maxX + 1, maxY + 1), Rect(dstLeft, dstTop, dstLeft + dstW, dstBottom), paint)
++            return out
++        }
++    }
++
++    @JvmStatic
++    fun addListener(r: Runnable) {
++        listeners.addIfAbsent(r)
++    }
++
++    @JvmStatic
++    fun removeListener(r: Runnable) {
++        listeners.remove(r)
++    }
++
++    private fun notifyListeners() {
++        for (l in listeners) l.run()
++    }
++
++    private val tick = object : Runnable {
++        override fun run() {
++            update()
++            AndroidUtilities.runOnUIThread(this, TICK_MS)
++        }
++    }
++
++    private val observer = NotificationCenter.NotificationCenterDelegate { id, account, args ->
++        when (id) {
++            NotificationCenter.didReceiveNewMessages -> {
++                if (args.size < 3) return@NotificationCenterDelegate
++                if (!ApplicationLoader.mainInterfacePaused || !TeleConfig.LIVE_ACTIVITY.value || !TeleConfig.LIVE_ACTIVITY_MESSAGES.value) {
++                    return@NotificationCenterDelegate
++                }
++                if (args[2] == true || (args.size > 3 && args[3] is Int && (args[3] as Int) != 0)) return@NotificationCenterDelegate
++                val dialogId = args[0] as? Long ?: return@NotificationCenterDelegate
++                @Suppress("UNCHECKED_CAST")
++                val messages = args[1] as? ArrayList<MessageObject> ?: return@NotificationCenterDelegate
++                if (messages.isEmpty() || dialogId == UserConfig.getInstance(account).clientUserId) return@NotificationCenterDelegate
++                val controller = MessagesController.getInstance(account)
++                var latest: MessageObject? = null
++                var count = 0
++                for (message in messages) {
++                    if (message == null || message.messageOwner == null || message.isOut || message.messageOwner.action != null) continue
++                    if (controller.isDialogMuted(dialogId, message.getTopicId())) continue
++                    count++
++                    if (latest == null || message.messageOwner.date >= latest.messageOwner.date) {
++                        latest = message
++                    }
++                }
++                if (latest == null) return@NotificationCenterDelegate
++                newMessagesCount += count
++                newMessageAccount = account
++                newMessageDialogId = dialogId
++                newMessageId = latest.id
++                val formatted = formatMessage(account, dialogId, latest)
++                newMessageTitle = formatted.first
++                newMessageBody = formatted.second
++                lastNotifyAt = 0L
++                update()
++            }
++            NotificationCenter.messagesRead -> {
++                if (newMessagesCount > 0 && account == newMessageAccount && isNewMessageRead()) {
++                    clearNewMessages()
++                    update()
++                }
++            }
++            NotificationCenter.updateInterfaces -> {
++                val mask = args.firstOrNull() as? Int ?: 0
++                if (newMessagesCount > 0 && account == newMessageAccount &&
++                    (mask == 0 || (mask and MessagesController.UPDATE_MASK_READ_DIALOG_MESSAGE) != 0) &&
++                    isNewMessageRead()
++                ) {
++                    clearNewMessages()
++                    update()
++                }
++            }
++            NotificationCenter.messagesDeleted -> {
++                if (newMessagesCount > 0 && account == newMessageAccount && newMessageId > 0) {
++                    @Suppress("UNCHECKED_CAST")
++                    val ids = args.firstOrNull() as? ArrayList<Int>
++                    if (ids != null && ids.contains(newMessageId)) {
++                        clearNewMessages()
++                        update()
++                    }
++                }
++            }
++            NotificationCenter.messagePlayingDidStart,
++            NotificationCenter.messagePlayingPlayStateChanged,
++            NotificationCenter.messagePlayingDidReset -> {
++                if (TeleConfig.LIVE_ACTIVITY.value && TeleConfig.LIVE_ACTIVITY_MUSIC.value) {
++                    lastNotifyAt = 0L
++                    update()
++                }
++            }
++        }
++    }
++
++    private fun clearNewMessages() {
++        newMessagesCount = 0
++        newMessageDialogId = 0L
++        newMessageId = 0
++        newMessageTitle = null
++        newMessageBody = null
++        lastNotifyAt = 0L
++    }
++
++    private fun isNewMessageRead(): Boolean {
++        if (newMessagesCount <= 0 || newMessageDialogId == 0L) return false
++        val mc = MessagesController.getInstance(newMessageAccount)
++        val maxRead = mc.dialogs_read_inbox_max[newMessageDialogId] ?: 0
++        if (newMessageId > 0 && maxRead >= newMessageId) return true
++        val dialog = mc.dialogs_dict.get(newMessageDialogId)
++        if (dialog != null) {
++            if (dialog.unread_count == 0) return true
++            if (newMessageId > 0 && dialog.read_inbox_max_id >= newMessageId) return true
++        }
++        return false
++    }
++
++    @JvmStatic
++    fun init() {
++        if (initialized) return
++        initialized = true
++        AndroidUtilities.runOnUIThread(tick, TICK_MS)
++        for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++            val nc = NotificationCenter.getInstance(a)
++            nc.addObserver(observer, NotificationCenter.didReceiveNewMessages)
++            nc.addObserver(observer, NotificationCenter.messagesRead)
++            nc.addObserver(observer, NotificationCenter.updateInterfaces)
++            nc.addObserver(observer, NotificationCenter.messagesDeleted)
++            nc.addObserver(observer, NotificationCenter.messagePlayingDidStart)
++            nc.addObserver(observer, NotificationCenter.messagePlayingPlayStateChanged)
++            nc.addObserver(observer, NotificationCenter.messagePlayingDidReset)
++        }
++    }
++
++    @JvmStatic
++    fun isPromotedApiSupported(): Boolean = Build.VERSION.SDK_INT >= 36
++
++    @JvmStatic
++    fun canPostPromoted(context: Context = ApplicationLoader.applicationContext): Boolean {
++        if (Build.VERSION.SDK_INT < 36) return false
++        val nm = context.getSystemService(NotificationManager::class.java) ?: return false
++        return runCatching { nm.canPostPromotedNotifications() }.getOrDefault(false)
++    }
++
++    @JvmStatic
++    fun lastHasPromotableCharacteristics(): Boolean = lastPromotable
++
++    @JvmStatic
++    fun isPreviewRunning(): Boolean = previewUntil > SystemClock.elapsedRealtime()
++
++    @JvmStatic
++    fun startPreview(durationMs: Long = 15_000L) {
++        val now = SystemClock.elapsedRealtime()
++        previewStarted = now
++        previewUntil = now + durationMs
++        lastNotifyAt = 0L
++        update()
++        notifyListeners()
++    }
++
++    @JvmStatic
++    fun stopPreview() {
++        previewUntil = 0L
++        previewStarted = 0L
++        lastNotifyAt = 0L
++        update()
++        notifyListeners()
++    }
++
++    @JvmStatic
++    fun openPromotionSettings(context: Context): Boolean {
++        if (Build.VERSION.SDK_INT < 36) return false
++        return try {
++            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
++                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
++                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++            }
++            context.startActivity(intent)
++            true
++        } catch (e: Exception) {
++            FileLog.e(e)
++            try {
++                val fallback = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
++                    putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
++                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++                }
++                context.startActivity(fallback)
++                true
++            } catch (e2: Exception) {
++                FileLog.e(e2)
++                false
++            }
++        }
++    }
++
++    @JvmStatic
++    fun summary(): String {
++        if (!TeleConfig.LIVE_ACTIVITY.value) return TeleLowercase.lc("Off")
++        if (isPromotedApiSupported() && canPostPromoted()) return TeleLowercase.lc("Status bar chip")
++        return TeleLowercase.lc("On")
++    }
++
++    private fun uploadInfo(): TransferInfo {
++        var count = 0
++        var uploaded = 0L
++        var total = 0L
++        var firstName: String? = null
++        for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++            if (UserConfig.getInstance(a).isClientActivated) {
++                val fl = FileLoader.getInstance(a)
++                val stats = fl.teleUploadStats()
++                if (stats[0] > 0L) {
++                    count += stats[0].toInt()
++                    uploaded += stats[1]
++                    total += stats[2]
++                    if (firstName == null) firstName = fl.teleFirstUploadName()
++                }
++            }
++        }
++        return TransferInfo(count, uploaded, total, firstName)
++    }
++
++    private fun downloadInfo(): TransferInfo {
++        var count = 0
++        var downloaded = 0L
++        var total = 0L
++        var firstName: String? = null
++        for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++            if (UserConfig.getInstance(a).isClientActivated) {
++                val dc = DownloadController.getInstance(a)
++                val trackedNames = HashSet<String>()
++                val prettyNames = HashMap<String, String>()
++                for (msg in dc.downloadingFiles) {
++                    val fn = msg?.fileName
++                    if (!fn.isNullOrEmpty()) {
++                        trackedNames.add(fn)
++                        val docName = msg.documentName
++                        if (!docName.isNullOrEmpty()) prettyNames[fn] = docName
++                    }
++                }
++                val fl = FileLoader.getInstance(a)
++                val stats = fl.teleDownloadStats(trackedNames)
++                if (stats[0] > 0L) {
++                    count += stats[0].toInt()
++                    downloaded += stats[1]
++                    total += stats[2]
++                    if (firstName == null) {
++                        val rawName = fl.teleFirstDownloadName(trackedNames)
++                        firstName = if (rawName != null) prettyNames[rawName] ?: rawName else null
++                    }
++                }
++            }
++        }
++        return TransferInfo(count, downloaded, total, firstName)
++    }
++
++    private fun activeMusic(): MessageObject? {
++        if (!TeleConfig.LIVE_ACTIVITY_MUSIC.value) return null
++        val mc = MediaController.getInstance()
++        val msg = mc.playingMessageObject ?: return null
++        if (!msg.isMusic) return null
++        val now = SystemClock.elapsedRealtime()
++        val msgId = msg.id
++        if (msgId != lastMusicId) {
++            lastMusicId = msgId
++            musicPausedSince = 0L
++        }
++        if (mc.isMessagePaused) {
++            if (musicPausedSince == 0L) musicPausedSince = now
++            if (now - musicPausedSince > MUSIC_PAUSE_GRACE_MS) return null
++        } else {
++            musicPausedSince = 0L
++        }
++        return msg
++    }
++
++    private fun shouldRun(): Boolean {
++        if (isPreviewRunning()) return true
++        if (!TeleConfig.LIVE_ACTIVITY.value) return false
++        if (TeleConfig.LIVE_ACTIVITY_ALWAYS.value) return true
++        if (TeleConfig.LIVE_ACTIVITY_UPLOADS.value && uploadInfo().count > 0) return true
++        if (TeleConfig.LIVE_ACTIVITY_DOWNLOADS.value && downloadInfo().count > 0) return true
++        if (activeMusic() != null) return true
++        if (TeleConfig.LIVE_ACTIVITY_MESSAGES.value && (ApplicationLoader.mainInterfacePaused || newMessagesCount > 0)) {
++            return true
++        }
++        return false
++    }
++
++    @JvmStatic
++    fun onConfigChanged() {
++        lastNotifyAt = 0L
++        AndroidUtilities.runOnUIThread {
++            update()
++            notifyListeners()
++        }
++    }
++
++    @JvmStatic
++    fun update() {
++        val paused = ApplicationLoader.mainInterfacePaused
++        if (paused != wasPaused) {
++            wasPaused = paused
++            backgroundSince = if (paused) SystemClock.elapsedRealtime() else 0L
++            if (!paused) {
++                clearNewMessages()
++            }
++        }
++        if (newMessagesCount > 0 && isNewMessageRead()) {
++            clearNewMessages()
++        }
++        val preview = isPreviewRunning()
++        if (!preview && previewUntil != 0L) {
++            previewUntil = 0L
++            previewStarted = 0L
++            notifyListeners()
++        }
++        val run = shouldRun()
++        val context = ApplicationLoader.applicationContext ?: return
++        if (run && !serviceRunning && !notificationPosted) {
++            sessionStartedWallMs = System.currentTimeMillis()
++            var startedFgs = false
++            if (!ApplicationLoader.mainInterfacePaused) {
++                try {
++                    ContextCompat.startForegroundService(context, Intent(context, Service::class.java))
++                    serviceRunning = true
++                    startedFgs = true
++                } catch (e: Exception) {
++                    FileLog.e(e)
++                }
++            }
++            if (!startedFgs) {
++                try {
++                    NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, buildNotification(context))
++                    notificationPosted = true
++                } catch (_: SecurityException) {
++                } catch (e: Exception) {
++                    FileLog.e(e)
++                }
++            }
++            lastNotifyAt = SystemClock.elapsedRealtime()
++        } else if (!run && (serviceRunning || notificationPosted)) {
++            val wasService = serviceRunning
++            serviceRunning = false
++            notificationPosted = false
++            sessionStartedWallMs = 0L
++            if (wasService) {
++                try {
++                    context.stopService(Intent(context, Service::class.java))
++                } catch (e: Exception) {
++                    FileLog.e(e)
++                }
++            }
++            runCatching { NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID) }
++        } else if (run) {
++            val screenOn = isScreenOn(context)
++            val playingMusic = activeMusic() != null && !MediaController.getInstance().isMessagePaused
++            val activeTransfer = uploadInfo().count > 0 || downloadInfo().count > 0
++            val fast = preview || playingMusic || activeTransfer || (backgroundSince > 0L && screenOn)
++            val now = SystemClock.elapsedRealtime()
++            val due = lastNotifyAt == 0L ||
++                (screenOn && (fast || now - lastNotifyAt >= IDLE_REFRESH_MS)) ||
++                (!screenOn && activeTransfer && now - lastNotifyAt >= IDLE_REFRESH_MS)
++            if (due) {
++                lastNotifyAt = now
++                try {
++                    val notification = buildNotification(context)
++                    NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
++                    notificationPosted = true
++                } catch (_: SecurityException) {
++                } catch (e: Exception) {
++                    FileLog.e(e)
++                }
++            }
++        }
++    }
++
++    private fun isScreenOn(context: Context): Boolean {
++        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
++        return runCatching { pm.isInteractive }.getOrDefault(true)
++    }
++
++    private fun ensureChannel(context: Context) {
++        if (Build.VERSION.SDK_INT < 26) return
++        val nm = context.getSystemService(NotificationManager::class.java) ?: return
++        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
++            val channel = NotificationChannel(
++                CHANNEL_ID,
++                TeleLowercase.lc("Live Activity"),
++                NotificationManager.IMPORTANCE_DEFAULT
++            ).apply {
++                description = TeleLowercase.lc("Live progress and quick actions in the status bar and shade")
++                setSound(null, null)
++                enableVibration(false)
++                enableLights(false)
++                setShowBadge(false)
++            }
++            nm.createNotificationChannel(channel)
++        }
++    }
++
++    private fun formatMessage(account: Int, dialogId: Long, message: MessageObject): Pair<String, String> {
++        val chat = chatTitle(account, dialogId)
++        val userName = arrayOfNulls<String>(1)
++        var text = runCatching {
++            NotificationsController.getInstance(account).getShortStringForMessage(message, userName, null)
++        }.getOrNull()
++        if (text.isNullOrEmpty()) text = TeleLowercase.lc("Message")
++        text = text.replace('\n', ' ').trim()
++        if (text.length > 96) text = text.substring(0, 95) + "…"
++        val title = if (!userName[0].isNullOrEmpty() && userName[0] != chat) "$chat · ${userName[0]}" else chat
++        return title to text
++    }
++
++    private fun chatTitle(account: Int, dialogId: Long): String {
++        val controller = MessagesController.getInstance(account)
++        return if (dialogId > 0) {
++            val user = controller.getUser(dialogId)
++            if (user == null) TeleLowercase.lc("chat") else UserObject.getUserName(user)
++        } else {
++            val chat = controller.getChat(-dialogId)
++            chat?.title ?: TeleLowercase.lc("chat")
++        }
++    }
++
++    private fun formatDuration(ms: Long): String {
++        val seconds = (ms / 1000L).coerceAtLeast(0L)
++        return formatSeconds(seconds.toInt())
++    }
++
++    private fun formatSeconds(seconds: Int): String {
++        val s = seconds.coerceAtLeast(0)
++        return if (s >= 3600) {
++            String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
++        } else {
++            String.format(Locale.US, "%d:%02d", s / 60, s % 60)
++        }
++    }
++
++    private fun formatClock(seconds: Int): String {
++        val s = seconds.coerceAtLeast(0)
++        return if (s >= 3600) {
++            String.format(Locale.US, "%d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
++        } else {
++            String.format(Locale.US, "%02d:%02d", s / 60, s % 60)
++        }
++    }
++
++    private fun renderTimeIcon(label: String): Bitmap {
++        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++            color = 0xCCFFFFFF.toInt()
++            textSize = 30f
++            typeface = Typeface.DEFAULT
++            fontFeatureSettings = "tnum"
++            textAlign = Paint.Align.CENTER
++        }
++        val textW = kotlin.math.ceil(paint.measureText(label).toDouble()).toInt()
++        val w = (textW + 14).coerceAtLeast(64)
++        val h = 48
++        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
++        val c = Canvas(bmp)
++        val fm = paint.fontMetrics
++        val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
++        c.drawText(label, w / 2f, baseline, paint)
++        return bmp
++    }
++
++    private fun formatSizePair(done: Long, total: Long): String {
++        return "${AndroidUtilities.formatFileSize(done)} / ${AndroidUtilities.formatFileSize(total)}"
++    }
++
++    private fun shortName(raw: String?): String? {
++        if (raw.isNullOrBlank()) return null
++        val trimmed = raw.trim()
++        // skip Telegram's internal numeric hash names like 529103847123.mp4
++        val dot = trimmed.lastIndexOf('.')
++        val stem = if (dot > 0) trimmed.substring(0, dot) else trimmed
++        if (stem.length >= 12 && stem.all { it.isDigit() || it == '_' || it == '-' }) return null
++        return if (trimmed.length > 26) trimmed.substring(0, 25) + "…" else trimmed
++    }
++
++    private fun squareBitmap(src: Bitmap, sizePx: Int): Bitmap {
++        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++        val c = Canvas(out)
++        val minSide = minOf(src.width, src.height)
++        val left = (src.width - minSide) / 2
++        val top = (src.height - minSide) / 2
++        c.drawBitmap(src, Rect(left, top, left + minSide, top + minSide), Rect(0, 0, sizePx, sizePx), null)
++        return out
++    }
++
++    private fun shapedAvatarBitmap(src: Bitmap, sizePx: Int): Bitmap {
++        // Leave a small transparent margin around all 4 edges (like our mascot stickers)
++        // so OxygenOS/ColorOS Live Alerts doesn't wrap the bitmap in a white rounded-square photo frame.
++        val inset = (sizePx * 0.06f).toInt().coerceAtLeast(4)
++        val inner = (sizePx - inset * 2).coerceAtLeast(1)
++        val sq = squareBitmap(src, inner)
++        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++        val c = Canvas(out)
++        val rect = RectF(inset.toFloat(), inset.toFloat(), (inset + inner).toFloat(), (inset + inner).toFloat())
++        val path = AvatarShape.avatarPath(rect, Path())
++        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
++        val shader = BitmapShader(sq, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
++        shader.setLocalMatrix(Matrix().apply { setTranslate(inset.toFloat(), inset.toFloat()) })
++        paint.shader = shader
++        c.drawPath(path, paint)
++        sq.recycle()
++        return out
++    }
++
++    private fun chatAvatarBitmap(context: Context, account: Int, dialogId: Long, sizePx: Int): Bitmap? {
++        if (dialogId == 0L || TeleConfig.STREAMER_MODE.value) return null
++        return try {
++            val controller = MessagesController.getInstance(account)
++            val fl = FileLoader.getInstance(account)
++            val user = if (dialogId > 0L) controller.getUser(dialogId) else null
++            val chat = if (dialogId < 0L) controller.getChat(-dialogId) else null
++            val photoSmall = user?.photo?.photo_small ?: chat?.photo?.photo_small
++            if (photoSmall != null) {
++                val cached = fl.getPathToAttach(photoSmall, true)
++                val regular = fl.getPathToAttach(photoSmall, false)
++                val path = when {
++                    cached != null && cached.exists() -> cached
++                    regular != null && regular.exists() -> regular
++                    else -> null
++                }
++                if (path != null) {
++                    val loaded = ImageLoader.loadBitmap(path.absolutePath, null, sizePx.toFloat(), sizePx.toFloat(), false)
++                    if (loaded != null && !loaded.isRecycled) {
++                        return shapedAvatarBitmap(loaded, sizePx)
++                    }
++                }
++            }
++            if (user == null && chat == null) return null
++            val inset = (sizePx * 0.06f).toInt().coerceAtLeast(4)
++            val inner = (sizePx - inset * 2).coerceAtLeast(1)
++            Theme.createDialogsResources(context)
++            val drawable = if (user != null) AvatarDrawable(user) else AvatarDrawable(chat)
++            drawable.setRoundRadius(-1)
++            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++            val canvas = Canvas(bmp)
++            drawable.setBounds(inset, inset, inset + inner, inset + inner)
++            drawable.draw(canvas)
++            bmp
++        } catch (e: Throwable) {
++            FileLog.e(e)
++            null
++        }
++    }
++
++    private fun addQuickToggleActions(actions: MutableList<ActionSpec>) {
++        if (!TeleConfig.LIVE_ACTIVITY_ACTIONS.value) return
++        for (spec in selectedQuickToggleSpecs()) {
++            val label = (if (spec.item.value) "● " else "○ ") + TeleLowercase.lc(spec.shortLabel)
++            actions.add(ActionSpec(label, ACTION_TOGGLE_PREFIX + spec.key))
++        }
++    }
++
++    private fun extractAccentColor(bmp: Bitmap): Int {
++        var rSum = 0L
++        var gSum = 0L
++        var bSum = 0L
++        var weightSum = 0L
++        val hsv = FloatArray(3)
++        val stepX = (bmp.width / 8).coerceAtLeast(1)
++        val stepY = (bmp.height / 8).coerceAtLeast(1)
++        var y = stepY / 2
++        while (y < bmp.height) {
++            var x = stepX / 2
++            while (x < bmp.width) {
++                val pixel = bmp.getPixel(x, y)
++                if (Color.alpha(pixel) > 180) {
++                    Color.colorToHSV(pixel, hsv)
++                    if (hsv[1] > 0.22f && hsv[2] > 0.22f) {
++                        val w = (hsv[1] * 100f).toLong().coerceAtLeast(1L)
++                        rSum += Color.red(pixel) * w
++                        gSum += Color.green(pixel) * w
++                        bSum += Color.blue(pixel) * w
++                        weightSum += w
++                    }
++                }
++                x += stepX
++            }
++            y += stepY
++        }
++        if (weightSum == 0L) return TELE_ACCENT
++        val avg = Color.rgb((rSum / weightSum).toInt(), (gSum / weightSum).toInt(), (bSum / weightSum).toInt())
++        Color.colorToHSV(avg, hsv)
++        hsv[1] = hsv[1].coerceIn(0.45f, 0.85f)
++        hsv[2] = hsv[2].coerceAtLeast(0.75f)
++        return Color.HSVToColor(hsv)
++    }
++
++    private fun actionIntent(context: Context, action: String): PendingIntent {
++        val intent = Intent(context, Receiver::class.java).apply { this.action = action }
++        return PendingIntent.getBroadcast(
++            context,
++            action.hashCode(),
++            intent,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++    }
++
++    private data class ActionSpec(val label: String, val action: String, val iconRes: Int = 0)
++
++    internal fun buildNotification(context: Context): Notification {
++        ensureChannel(context)
++        val account = UserConfig.selectedAccount
++        val now = SystemClock.elapsedRealtime()
++
++        var title: String
++        var text: String
++        var bigText: String? = null
++        var chipText: String
++        var progressPercent = -1
++        var progressStartBmp: Bitmap? = null
++        var progressEndBmp: Bitmap? = null
++        var accentColor = TELE_ACCENT
++        var mood = Mood.IDLE
++        var customLargeIcon: Bitmap? = null
++        val actions = ArrayList<ActionSpec>()
++        var openPlayer = false
++        var openMessageChat = false
++
++        val uploads = if (TeleConfig.LIVE_ACTIVITY_UPLOADS.value) uploadInfo() else TransferInfo(0, 0, 0, null)
++        val downloads = if (TeleConfig.LIVE_ACTIVITY_DOWNLOADS.value) downloadInfo() else TransferInfo(0, 0, 0, null)
++        val music = activeMusic()
++
++        when {
++            isPreviewRunning() -> {
++                val total = (previewUntil - previewStarted).coerceAtLeast(1L)
++                val elapsed = (now - previewStarted).coerceIn(0L, total)
++                progressPercent = ((elapsed * 100L) / total).toInt().coerceIn(0, 100)
++                val leftSec = ((previewUntil - now + 999L) / 1000L).coerceAtLeast(0L)
++                mood = Mood.UPDATING
++                title = TeleLowercase.lc("Live Activity")
++                text = TeleLowercase.lc("Live preview") + " · $progressPercent% · ${leftSec}s " + TeleLowercase.lc("left")
++                chipText = "↑ $progressPercent%"
++                actions.add(ActionSpec(TeleLowercase.lc("Stop"), ACTION_STOP_PREVIEW))
++            }
++
++            uploads.count > 0 -> {
++                mood = Mood.UPDATING
++                val niceName = if (uploads.count == 1) shortName(uploads.displayName) else null
++                title = when {
++                    niceName != null -> TeleLowercase.lc("Uploading") + " $niceName"
++                    uploads.count == 1 -> TeleLowercase.lc("Uploading")
++                    else -> TeleLowercase.lc("Uploading") + " · ${uploads.count} " + TeleLowercase.lc("files")
++                }
++                progressPercent = uploads.percent
++                text = when {
++                    uploads.totalBytes > 0L && progressPercent >= 0 -> "${formatSizePair(uploads.doneBytes, uploads.totalBytes)} · $progressPercent%"
++                    progressPercent >= 0 -> "$progressPercent%"
++                    else -> "${uploads.count} " + TeleLowercase.lc("files")
++                }
++                chipText = if (progressPercent >= 0) "↑ $progressPercent%" else "↑ ${uploads.count}"
++            }
++
++            downloads.count > 0 -> {
++                mood = Mood.UPDATING
++                val niceName = if (downloads.count == 1) shortName(downloads.displayName) else null
++                title = when {
++                    niceName != null -> TeleLowercase.lc("Downloading") + " $niceName"
++                    downloads.count == 1 -> TeleLowercase.lc("Downloading")
++                    else -> TeleLowercase.lc("Downloading") + " · ${downloads.count} " + TeleLowercase.lc("files")
++                }
++                progressPercent = downloads.percent
++                text = when {
++                    downloads.totalBytes > 0L && progressPercent >= 0 -> "${formatSizePair(downloads.doneBytes, downloads.totalBytes)} · $progressPercent%"
++                    progressPercent >= 0 -> "$progressPercent%"
++                    else -> "${downloads.count} " + TeleLowercase.lc("files")
++                }
++                chipText = if (progressPercent >= 0) "↓ $progressPercent%" else "↓ ${downloads.count}"
++            }
++
++            music != null -> {
++                mood = Mood.VIBING
++                openPlayer = true
++                val mc = MediaController.getInstance()
++                val paused = mc.isMessagePaused
++                val trackTitle = music.musicTitle?.takeIf { it.isNotBlank() }
++                    ?: shortName(music.documentName)
++                    ?: TeleLowercase.lc("Music")
++                val author = music.musicAuthor?.takeIf { it.isNotBlank() }
++                val totalSec = music.duration.toInt().coerceAtLeast(0)
++                val curSec = music.audioProgressSec.coerceAtLeast(0)
++                val pct = when {
++                    music.audioProgress > 0f -> (music.audioProgress * 100f).toInt().coerceIn(0, 100)
++                    totalSec > 0 -> ((curSec * 100) / totalSec).coerceIn(0, 100)
++                    else -> 0
++                }
++                progressPercent = pct
++                val timeStr = if (totalSec > 0) "${formatClock(curSec)} / ${formatClock(totalSec)}" else formatClock(curSec)
++                title = trackTitle
++                if (Build.VERSION.SDK_INT >= 36 && totalSec > 0) {
++                    progressStartBmp = renderTimeIcon(formatClock(curSec))
++                    progressEndBmp = renderTimeIcon(formatClock(totalSec))
++                    text = author ?: ""
++                } else {
++                    text = if (author != null) "$author · $timeStr" else timeStr
++                }
++                chipText = (if (paused) "❚❚ " else "♪ ") + formatSeconds(curSec)
++
++                val audioInfo = mc.audioInfo
++                val cover = audioInfo?.smallCover ?: audioInfo?.cover
++                if (cover != null && !cover.isRecycled) {
++                    customLargeIcon = squareBitmap(cover, 160)
++                    accentColor = extractAccentColor(cover)
++                }
++
++                actions.add(ActionSpec(TeleLowercase.lc("Prev"), ACTION_MUSIC_PREV, R.drawable.ic_action_previous))
++                actions.add(ActionSpec(
++                    TeleLowercase.lc(if (paused) "Play" else "Pause"),
++                    ACTION_MUSIC_TOGGLE,
++                    if (paused) R.drawable.ic_action_play else R.drawable.ic_action_pause
++                ))
++                actions.add(ActionSpec(TeleLowercase.lc("Next"), ACTION_MUSIC_NEXT, R.drawable.ic_action_next))
++            }
++
++            TeleConfig.LIVE_ACTIVITY_MESSAGES.value && newMessagesCount > 0 && newMessageBody != null -> {
++                mood = Mood.MESSAGE
++                openMessageChat = true
++                title = newMessageTitle ?: TeleLowercase.lc("New messages")
++                text = if (newMessagesCount > 1) {
++                    "$newMessageBody · +${newMessagesCount - 1} " + TeleLowercase.lc("more")
++                } else {
++                    newMessageBody!!
++                }
++                chipText = "+$newMessagesCount"
++                customLargeIcon = chatAvatarBitmap(context, newMessageAccount, newMessageDialogId, 160)
++                addQuickToggleActions(actions)
++            }
++
++            else -> {
++                val conn = ConnectionsManager.getInstance(account).connectionState
++                val state = when (conn) {
++                    ConnectionsManager.ConnectionStateWaitingForNetwork -> TeleLowercase.lc("Waiting for network")
++                    ConnectionsManager.ConnectionStateConnecting,
++                    ConnectionsManager.ConnectionStateConnectingToProxy -> TeleLowercase.lc("Connecting…")
++                    ConnectionsManager.ConnectionStateUpdating -> TeleLowercase.lc("Updating…")
++                    else -> TeleLowercase.lc("Online")
++                }
++                val unread = if (TeleConfig.LIVE_ACTIVITY_STATUS.value) MessagesStorage.getInstance(account).mainUnreadCount else 0
++                val ghost = TeleConfig.GHOST_MODE.value
++                val streamer = TeleConfig.STREAMER_MODE.value
++                mood = when {
++                    conn != ConnectionsManager.ConnectionStateConnected -> Mood.OFFLINE
++                    ghost -> Mood.GHOST
++                    streamer -> Mood.STREAMER
++                    else -> Mood.IDLE
++                }
++                val head = when {
++                    ghost -> TeleLowercase.lc("Ghost")
++                    streamer -> TeleLowercase.lc("Streamer")
++                    else -> state
++                }
++                title = if (unread > 0) "$head · $unread " + TeleLowercase.lc("unread") else head
++                text = if (backgroundSince > 0L) {
++                    TeleLowercase.lc("Background") + " · " + formatDuration(now - backgroundSince)
++                } else if (ghost || streamer) {
++                    state
++                } else {
++                    TeleLowercase.lc("Running in background")
++                }
++                chipText = when {
++                    unread > 0 -> "$unread"
++                    ghost -> TeleLowercase.lc("Ghost")
++                    streamer -> TeleLowercase.lc("Streamer")
++                    conn != ConnectionsManager.ConnectionStateConnected -> TeleLowercase.lc("Sync…")
++                    else -> "tele"
++                }
++                addQuickToggleActions(actions)
++            }
++        }
++
++        val finalChip = chipText.take(7)
++        val open = Intent(context, LaunchActivity::class.java).apply {
++            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
++            when {
++                openPlayer -> {
++                    action = "com.tmessages.openplayer"
++                    addCategory(Intent.CATEGORY_LAUNCHER)
++                }
++                openMessageChat && newMessageDialogId != 0L && !DialogObject.isEncryptedDialog(newMessageDialogId) -> {
++                    action = "com.tmessages.openchat$newMessageDialogId"
++                    if (newMessageDialogId > 0L) putExtra("userId", newMessageDialogId) else putExtra("chatId", -newMessageDialogId)
++                    putExtra("currentAccount", newMessageAccount)
++                }
++                else -> {
++                    action = "org.telegram.messenger.OPEN_ACCOUNT$account"
++                }
++            }
++        }
++        val contentIntent = PendingIntent.getActivity(
++            context,
++            0,
++            open,
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
++        )
++
++        val largeBmp = customLargeIcon ?: MascotArt.get(context, mood, 160, alignBottom = false)
++        val trackerBmp = if (progressPercent in 0..100) MascotArt.get(context, mood, 96, alignBottom = true) else null
++
++        if (Build.VERSION.SDK_INT >= 36) {
++            val extras = Bundle().apply {
++                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
++            }
++            val b = Notification.Builder(context, CHANNEL_ID)
++                .setSmallIcon(R.drawable.tele_stat_notification)
++                .setColor(accentColor)
++                .setContentTitle(title)
++                .setContentText(text)
++                .setOngoing(true)
++                .setOnlyAlertOnce(true)
++                .setShowWhen(true)
++                .setWhen(if (sessionStartedWallMs > 0L) sessionStartedWallMs else System.currentTimeMillis())
++                .setShortCriticalText(finalChip)
++                .setContentIntent(contentIntent)
++                .addExtras(extras)
++
++            if (largeBmp != null) {
++                b.setLargeIcon(Icon.createWithBitmap(largeBmp))
++            }
++
++            if (progressPercent in 0..100) {
++                val style = Notification.ProgressStyle()
++                    .addProgressSegment(Notification.ProgressStyle.Segment(100).setColor(accentColor))
++                    .setProgress(progressPercent)
++                    .setStyledByProgress(true)
++                if (trackerBmp != null) {
++                    style.setProgressTrackerIcon(Icon.createWithBitmap(trackerBmp))
++                }
++                if (progressStartBmp != null) {
++                    style.setProgressStartIcon(Icon.createWithBitmap(progressStartBmp))
++                }
++                if (progressEndBmp != null) {
++                    style.setProgressEndIcon(Icon.createWithBitmap(progressEndBmp))
++                }
++                b.setStyle(style)
++            } else if (!bigText.isNullOrEmpty()) {
++                b.setStyle(Notification.BigTextStyle().bigText(bigText))
++            }
++
++            for (act in actions) {
++                val icon = if (act.iconRes != 0) Icon.createWithResource(context, act.iconRes) else null
++                b.addAction(
++                    Notification.Action.Builder(
++                        icon,
++                        act.label,
++                        actionIntent(context, act.action)
++                    ).build()
++                )
++            }
++
++            val notification = b.build()
++            lastPromotable = runCatching { notification.hasPromotableCharacteristics() }.getOrDefault(false)
++            return notification
++        }
++
++        val compat = NotificationCompat.Builder(context, CHANNEL_ID)
++            .setSmallIcon(R.drawable.tele_stat_notification)
++            .setColor(accentColor)
++            .setContentTitle(title)
++            .setContentText(text)
++            .setOngoing(true)
++            .setOnlyAlertOnce(true)
++            .setShowWhen(false)
++            .setCategory(NotificationCompat.CATEGORY_SERVICE)
++            .setPriority(NotificationCompat.PRIORITY_LOW)
++            .setContentIntent(contentIntent)
++        if (largeBmp != null) {
++            compat.setLargeIcon(largeBmp)
++        }
++        if (progressPercent in 0..100) {
++            compat.setProgress(100, progressPercent, false)
++        } else if (!bigText.isNullOrEmpty()) {
++            compat.setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
++        }
++        for (act in actions) {
++            compat.addAction(act.iconRes, act.label, actionIntent(context, act.action))
++        }
++        return compat.build()
++    }
++
++    class Service : android.app.Service() {
++        override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
++            try {
++                val notification = buildNotification(this)
++                ServiceCompat.startForeground(
++                    this,
++                    NOTIFICATION_ID,
++                    notification,
++                    if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
++                )
++                notificationPosted = true
++            } catch (e: Exception) {
++                FileLog.e(e)
++                serviceRunning = false
++                stopSelf()
++            }
++            return START_NOT_STICKY
++        }
++
++        override fun onTimeout(startId: Int, fgsType: Int) {
++            serviceRunning = false
++            stopSelf()
++        }
++
++        override fun onBind(intent: Intent?): IBinder? = null
++
++        override fun onDestroy() {
++            super.onDestroy()
++            serviceRunning = false
++        }
++    }
++
++    class Receiver : BroadcastReceiver() {
++        override fun onReceive(context: Context, intent: Intent?) {
++            val action = intent?.action ?: return
++            AndroidUtilities.runOnUIThread {
++                when {
++                    action == ACTION_TOGGLE_GHOST || action.startsWith(ACTION_TOGGLE_PREFIX) -> {
++                        val key = if (action == ACTION_TOGGLE_GHOST) "ghost" else action.removePrefix(ACTION_TOGGLE_PREFIX)
++                        val spec = QUICK_TOGGLES.firstOrNull { it.key == key }
++                        if (spec != null) {
++                            val next = !spec.item.value
++                            TeleConfig.set(spec.item, next)
++                            TeleHooks.onConfigChanged(spec.item)
++                            for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++                                if (UserConfig.getInstance(a).isClientActivated) {
++                                    AccountInstance.getInstance(a).notificationCenter
++                                        .postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_STATUS)
++                                }
++                            }
++                            lastNotifyAt = 0L
++                            update()
++                        }
++                    }
++                    action == ACTION_STOP_PREVIEW -> stopPreview()
++                    action == ACTION_MUSIC_PREV -> {
++                        MediaController.getInstance().playPreviousMessage()
++                        lastNotifyAt = 0L
++                        update()
++                    }
++                    action == ACTION_MUSIC_TOGGLE -> {
++                        val mc = MediaController.getInstance()
++                        val msg = mc.playingMessageObject
++                        if (msg != null) {
++                            if (mc.isMessagePaused) mc.playMessage(msg) else mc.pauseMessage(msg)
++                        }
++                        lastNotifyAt = 0L
++                        update()
++                    }
++                    action == ACTION_MUSIC_NEXT -> {
++                        MediaController.getInstance().playNextMessage()
++                        lastNotifyAt = 0L
++                        update()
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 4056acda0f..4c49bc0d48 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1186,6 +1186,66 @@ object TeleTextRu {
+         "Loudness" to "Громкость",
+         "Turn on" to "Включить",
+         "Turn off" to "Выключить",
++        "Live Activity" to "Live Activity",
++        "Status bar chip" to "Чип в строке состояния",
++        "Allowed" to "Разрешено",
++        "Allow in settings" to "Разрешить в настройках",
++        "Always show" to "Показывать всегда",
++        "Keep the Live Activity visible even when idle. Otherwise it appears during uploads, downloads or new messages." to "Держать Live Activity на экране даже без активных задач. Иначе появляется при отправке, загрузке или новых сообщениях.",
++        "Show active progress and status as a Live Update chip in the status bar and shade." to "Показывать прогресс и статус в строке состояния (Live Updates) и в шторке.",
++        "Test Live Activity (15 s)" to "Проверить Live Activity (15 с)",
++        "Stop live preview" to "Остановить проверку",
++        "Live Activity preview started for 15 seconds." to "Тестовая Live Activity запущена на 15 секунд.",
++        "Uses Android 16+ native Live Updates (Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS). Tap Status bar chip above if the system hasn't granted Live Updates yet." to "Использует нативный API Android 16+ Live Updates (Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS). Нажмите «Чип в строке состояния», если система ещё не выдала разрешение.",
++        "Shows an ongoing status notification in the shade and on the lock screen." to "Показывает постоянное уведомление о статусе в шторке и на экране блокировки.",
++        "What to show" to "Что показывать",
++        "Uploading files" to "Отправка файлов",
++        "File count, percentage and live progress bar." to "Число файлов, процент и шкала прогресса.",
++        "Downloading files" to "Загрузка файлов",
++        "Active downloads from chats with live progress bar." to "Активные загрузки из чатов с живой шкалой прогресса.",
++        "Music playback" to "Воспроизведение музыки",
++        "Extra Live Activity card with tele mascot. May duplicate the system media Live Alert." to "Дополнительная карточка Live Activity с маскотом tele. Может дублироваться с системным Live Alert.",
++        "Prev" to "Назад",
++        "Pause" to "Пауза",
++        "Play" to "Играть",
++        "Next" to "Далее",
++        "files" to "файлов",
++        "Background" to "В фоне",
++        "unread" to "непроч.",
++        "more" to "ещё",
++        "left" to "ост.",
++        "New messages" to "Новые сообщения",
++        "Latest incoming message while minimized; tap opens the chat. Keeps the app awake in the background." to "Последнее входящее сообщение в фоне; нажатие открывает чат. Удерживает приложение в фоне.",
++        "Connection and unread" to "Подключение и непрочитанные",
++        "Online/sync state, ghost status and unread count." to "Статус сети, режим призрака и счётчик непрочитанных.",
++        "Quick toggles" to "Быстрые переключатели",
++        "Show quick toggle buttons on the Live Activity card." to "Показывать кнопки быстрых переключателей на карточке Live Activity.",
++        "Quick toggle buttons" to "Кнопки переключателей",
++        "Choose up to 3 toggles to display as buttons on the Live Activity card." to "Выберите до 3 переключателей для отображения кнопками на карточке Live Activity.",
++        "You can select up to 3 buttons." to "Можно выбрать не более 3 кнопок.",
++        "Streamer" to "Стример",
++        "Hide phone numbers" to "Скрывать номера телефонов",
++        "Phones" to "Номера",
++        "Silent" to "Тихий",
++        "EQ" to "Эквалайзер",
++        "Deleted" to "Удалённые",
++        "Lowercase" to "Строчные",
++        "Silent by default" to "Без звука по умолчанию",
++        "Invisible stories" to "Невидимые истории",
++        "Lowercase interface" to "Строчный интерфейс",
++        "Live progress and quick actions in the status bar and shade" to "Живой прогресс и быстрые действия в строке состояния и шторке",
++        "Live preview" to "Тестовый показ",
++        "Ghost mode: on" to "Режим призрака: вкл.",
++        "Uploading" to "Отправка",
++        "Waiting for network" to "Ожидание сети",
++        "Connecting…" to "Подключение…",
++        "Updating…" to "Обновление…",
++        "Online" to "В сети",
++        "Sync…" to "Синхр…",
++        "Unread" to "Непрочитанные",
++        "Running in background" to "Работает в фоне",
++        "Stop" to "Остановить",
++        "new" to "новых",
+         "Sticker size" to "Размер стикеров",
+         "Compact bottom bar" to "Компактная нижняя панель",
+         "Hidden (compact bar)" to "Скрыты (компактная панель)",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 51dce1a9b0..359e74b418 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1186,6 +1186,66 @@ object TeleTextUk {
+         "Loudness" to "Гучність",
+         "Turn on" to "Увімкнути",
+         "Turn off" to "Вимкнути",
++        "Live Activity" to "Live Activity",
++        "Status bar chip" to "Чип у рядку стану",
++        "Allowed" to "Дозволено",
++        "Allow in settings" to "Дозволити в налаштуваннях",
++        "Always show" to "Показувати завжди",
++        "Keep the Live Activity visible even when idle. Otherwise it appears during uploads, downloads or new messages." to "Тримати Live Activity на екрані навіть без активних завдань. Інакше з'являється під час надсилання, завантаження чи нових повідомлень.",
++        "Show active progress and status as a Live Update chip in the status bar and shade." to "Показувати прогрес і статус у рядку стану (Live Updates) та шторці.",
++        "Test Live Activity (15 s)" to "Перевірити Live Activity (15 с)",
++        "Stop live preview" to "Зупинити перевірку",
++        "Live Activity preview started for 15 seconds." to "Тестову Live Activity запущено на 15 секунд.",
++        "Uses Android 16+ native Live Updates (Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS). Tap Status bar chip above if the system hasn't granted Live Updates yet." to "Використовує нативний API Android 16+ Live Updates (Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS). Натисніть «Чип у рядку стану», якщо система ще не надала дозвіл.",
++        "Shows an ongoing status notification in the shade and on the lock screen." to "Показує постійне сповіщення про статус у шторці та на екрані блокування.",
++        "What to show" to "Що показувати",
++        "Uploading files" to "Надсилання файлів",
++        "File count, percentage and live progress bar." to "Кількість файлів, відсоток і шкала прогресу.",
++        "Downloading files" to "Завантаження файлів",
++        "Active downloads from chats with live progress bar." to "Активні завантаження з чатів із живою шкалою прогресу.",
++        "Music playback" to "Відтворення музики",
++        "Extra Live Activity card with tele mascot. May duplicate the system media Live Alert." to "Додаткова картка Live Activity з маскотом tele. Може дублюватися із системним Live Alert.",
++        "Prev" to "Назад",
++        "Pause" to "Пауза",
++        "Play" to "Грати",
++        "Next" to "Далі",
++        "files" to "файлів",
++        "Background" to "У фоні",
++        "unread" to "непроч.",
++        "more" to "ще",
++        "left" to "зал.",
++        "New messages" to "Нові повідомлення",
++        "Latest incoming message while minimized; tap opens the chat. Keeps the app awake in the background." to "Останнє вхідне повідомлення у фоні; натискання відкриває чат. Утримує застосунок у фоні.",
++        "Connection and unread" to "Підключення і непрочитані",
++        "Online/sync state, ghost status and unread count." to "Статус мережі, режим привида та лічильник непрочитаних.",
++        "Quick toggles" to "Швидкі перемикачі",
++        "Show quick toggle buttons on the Live Activity card." to "Показувати кнопки швидких перемикачів на картці Live Activity.",
++        "Quick toggle buttons" to "Кнопки перемикачів",
++        "Choose up to 3 toggles to display as buttons on the Live Activity card." to "Виберіть до 3 перемикачів для відображення кнопками на картці Live Activity.",
++        "You can select up to 3 buttons." to "Можна вибрати не більше 3 кнопок.",
++        "Streamer" to "Стрімер",
++        "Hide phone numbers" to "Приховувати номери телефонів",
++        "Phones" to "Номери",
++        "Silent" to "Тихий",
++        "EQ" to "Еквалайзер",
++        "Deleted" to "Видалені",
++        "Lowercase" to "Малі літери",
++        "Silent by default" to "Без звуку за замовчуванням",
++        "Invisible stories" to "Невидимі історії",
++        "Lowercase interface" to "Інтерфейс малими літерами",
++        "Live progress and quick actions in the status bar and shade" to "Живий прогрес і швидкі дії в рядку стану та шторці",
++        "Live preview" to "Тестовий показ",
++        "Ghost mode: on" to "Режим привида: увімк.",
++        "Uploading" to "Надсилання",
++        "Waiting for network" to "Очікування мережі",
++        "Connecting…" to "Підключення…",
++        "Updating…" to "Оновлення…",
++        "Online" to "У мережі",
++        "Sync…" to "Синхр…",
++        "Unread" to "Непрочитані",
++        "Running in background" to "Працює у фоні",
++        "Stop" to "Зупинити",
++        "new" to "нових",
+         "Sticker size" to "Розмір стікерів",
+         "Compact bottom bar" to "Компактна нижня панель",
+         "Hidden (compact bar)" to "Приховано (компактна панель)",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleLiveActivitySettings.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleLiveActivitySettings.kt
+new file mode 100644
+index 0000000000..6d58513825
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleLiveActivitySettings.kt
+@@ -0,0 +1,216 @@
++package tele.ui.settings
++
++import android.content.Context
++import android.view.View
++import android.widget.FrameLayout
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.BulletinFactory
++import org.telegram.ui.Components.LayoutHelper
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++import tele.TeleConfig
++import tele.TeleHooks
++import tele.helpers.TeleLiveActivity
++import tele.helpers.TeleLowercase
++import tele.ui.TeleBaseFragment
++
++/** Live Activity settings (tele -> Notifications -> Live Activity). */
++class TeleLiveActivitySettings : TeleBaseFragment() {
++
++    private var listView: UniversalRecyclerView? = null
++    private val listener = Runnable { listView?.adapter?.update(true) }
++
++    override fun onFragmentCreate(): Boolean {
++        TeleLiveActivity.addListener(listener)
++        return super.onFragmentCreate()
++    }
++
++    override fun onFragmentDestroy() {
++        TeleLiveActivity.removeListener(listener)
++        super.onFragmentDestroy()
++    }
++
++    override fun onResume() {
++        super.onResume()
++        listView?.adapter?.update(true)
++    }
++
++    override fun createView(context: Context): View {
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setAllowOverlayTitle(true)
++        actionBar.setTitle(TeleLowercase.lc("Live Activity"))
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1) finishFragment()
++            }
++        })
++
++        val root = FrameLayout(context)
++        root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider))
++        val list = UniversalRecyclerView(this, this::fillItems, this::onClick, null)
++        list.setSections()
++        list.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider))
++        listView = list
++
++        root.addView(list, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++        actionBar.setAddToContainer(false)
++        root.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++        installGlass(root, list)
++        fragmentView = root
++        return root
++    }
++
++    private fun checkItem(id: Int, title: String, subtext: String?, checked: Boolean, enabled: Boolean): UItem {
++        val item = UItem.asCheck(id, TeleLowercase.lc(title)).setChecked(checked).setEnabled(enabled)
++        if (!subtext.isNullOrEmpty()) item.subtext = TeleLowercase.lc(subtext)
++        return item
++    }
++
++    private fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val master = TeleConfig.LIVE_ACTIVITY.value
++        val ctx = context
++
++        items.add(UItem.asHeader(TeleLowercase.lc("Live Activity")))
++        items.add(checkItem(
++            ID_MASTER,
++            "Live Activity",
++            "Show active progress and status as a Live Update chip in the status bar and shade.",
++            master,
++            true
++        ))
++        items.add(checkItem(
++            ID_ALWAYS,
++            "Always show",
++            "Keep the Live Activity visible even when idle. Otherwise it appears during uploads, downloads or new messages.",
++            TeleConfig.LIVE_ACTIVITY_ALWAYS.value,
++            master
++        ))
++
++        if (TeleLiveActivity.isPromotedApiSupported() && ctx != null) {
++            val allowed = TeleLiveActivity.canPostPromoted(ctx)
++            items.add(UItem.asButton(
++                ID_PROMOTION_SETTINGS,
++                TeleLowercase.lc("Status bar chip"),
++                TeleLowercase.lc(if (allowed) "Allowed" else "Allow in settings")
++            ))
++        }
++
++        val footer = if (TeleLiveActivity.isPromotedApiSupported()) {
++            "Uses Android 16+ native Live Updates (Pixel, OxygenOS/ColorOS Live Alerts, One UI Now Bar, HyperOS). Tap Status bar chip above if the system hasn't granted Live Updates yet."
++        } else {
++            "Shows an ongoing status notification in the shade and on the lock screen."
++        }
++        items.add(UItem.asShadow(TeleLowercase.lc(footer)))
++
++        items.add(UItem.asHeader(TeleLowercase.lc("What to show")))
++        items.add(checkItem(
++            ID_UPLOADS,
++            "Uploading files",
++            "File count, percentage and live progress bar.",
++            TeleConfig.LIVE_ACTIVITY_UPLOADS.value,
++            master
++        ))
++        items.add(checkItem(
++            ID_DOWNLOADS,
++            "Downloading files",
++            "Active downloads from chats with live progress bar.",
++            TeleConfig.LIVE_ACTIVITY_DOWNLOADS.value,
++            master
++        ))
++        items.add(checkItem(
++            ID_MUSIC,
++            "Music playback",
++            "Extra Live Activity card with tele mascot. May duplicate the system media Live Alert.",
++            TeleConfig.LIVE_ACTIVITY_MUSIC.value,
++            master
++        ))
++        items.add(checkItem(
++            ID_MESSAGES,
++            "New messages",
++            "Latest incoming message while minimized; tap opens the chat. Keeps the app awake in the background.",
++            TeleConfig.LIVE_ACTIVITY_MESSAGES.value,
++            master
++        ))
++        items.add(checkItem(
++            ID_STATUS,
++            "Connection and unread",
++            "Online/sync state, ghost status and unread count.",
++            TeleConfig.LIVE_ACTIVITY_STATUS.value,
++            master
++        ))
++        items.add(checkItem(
++            ID_ACTIONS,
++            "Quick toggles",
++            "Show quick toggle buttons on the Live Activity card.",
++            TeleConfig.LIVE_ACTIVITY_ACTIONS.value,
++            master
++        ))
++        items.add(UItem.asShadow(null))
++
++        if (master && TeleConfig.LIVE_ACTIVITY_ACTIONS.value) {
++            val selected = TeleLiveActivity.selectedQuickToggleKeys()
++            items.add(UItem.asHeader(TeleLowercase.lc("Quick toggle buttons") + " (${selected.size}/${TeleLiveActivity.MAX_QUICK_TOGGLES})"))
++            for ((index, spec) in TeleLiveActivity.QUICK_TOGGLES.withIndex()) {
++                val isSelected = selected.contains(spec.key)
++                items.add(checkItem(
++                    ID_TOGGLE_BASE + index,
++                    spec.title,
++                    null,
++                    isSelected,
++                    true
++                ))
++            }
++            items.add(UItem.asShadow(TeleLowercase.lc("Choose up to 3 toggles to display as buttons on the Live Activity card.")))
++        }
++    }
++
++    private fun toggle(item: tele.BoolItem) {
++        TeleConfig.set(item, !item.value)
++        TeleHooks.onConfigChanged(item)
++        listView?.adapter?.update(true)
++    }
++
++    private fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        when (item.id) {
++            ID_MASTER -> toggle(TeleConfig.LIVE_ACTIVITY)
++            ID_ALWAYS -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_ALWAYS)
++            ID_PROMOTION_SETTINGS -> context?.let { TeleLiveActivity.openPromotionSettings(it) }
++            ID_UPLOADS -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_UPLOADS)
++            ID_DOWNLOADS -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_DOWNLOADS)
++            ID_MUSIC -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_MUSIC)
++            ID_MESSAGES -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_MESSAGES)
++            ID_STATUS -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_STATUS)
++            ID_ACTIONS -> if (TeleConfig.LIVE_ACTIVITY.value) toggle(TeleConfig.LIVE_ACTIVITY_ACTIONS)
++            else -> {
++                val idx = item.id - ID_TOGGLE_BASE
++                if (idx in TeleLiveActivity.QUICK_TOGGLES.indices && TeleConfig.LIVE_ACTIVITY.value && TeleConfig.LIVE_ACTIVITY_ACTIONS.value) {
++                    val key = TeleLiveActivity.QUICK_TOGGLES[idx].key
++                    val changed = TeleLiveActivity.toggleQuickButton(key)
++                    if (!changed) {
++                        BulletinFactory.of(this)
++                            .createSimpleBulletin(R.raw.info, TeleLowercase.lc("You can select up to 3 buttons."))
++                            .show()
++                    }
++                    listView?.adapter?.update(true)
++                }
++            }
++        }
++    }
++
++    companion object {
++        const val MODE_LIVE_ACTIVITY = "tele_live_activity"
++        private const val ID_MASTER = 1
++        private const val ID_ALWAYS = 2
++        private const val ID_PROMOTION_SETTINGS = 3
++        private const val ID_UPLOADS = 10
++        private const val ID_DOWNLOADS = 11
++        private const val ID_MUSIC = 15
++        private const val ID_MESSAGES = 12
++        private const val ID_STATUS = 13
++        private const val ID_ACTIONS = 14
++        private const val ID_TOGGLE_BASE = 100
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 09f48ce259..f54d362eab 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -208,6 +208,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         builder.setItems(labels) { _, which ->
+             TeleConfig.set(TeleConfig.AVATAR_SHAPE, which)
+             tele.helpers.AvatarShape.notifyChanged()
++            tele.TeleHooks.onConfigChanged(TeleConfig.AVATAR_SHAPE)
+             refresh()
+         }
+         showDialog(builder.create())
+@@ -1732,6 +1733,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 TeleDraftsActivity.MODE_DRAFTS -> presentFragment(TeleDraftsActivity())
+                 TeleBookmarksActivity.MODE_BOOKMARKS -> presentFragment(TeleBookmarksActivity.of(UserConfig.selectedAccount))
+                 TeleEqualizerActivity.MODE_EQUALIZER -> presentFragment(TeleEqualizerActivity())
++                TeleLiveActivitySettings.MODE_LIVE_ACTIVITY -> presentFragment(TeleLiveActivitySettings())
+                 MODE_RULES -> presentFragment(TeleRulesActivity())
+                 "backup_export" -> exportSettings()
+                 "local_password" -> tele.ui.StarsLockUi.openSetup(parentActivity ?: return, resourceProvider)
+@@ -1753,6 +1755,18 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 "camera_dump" -> presentFragment(tele.ui.TeleCameraDumpActivity())
+                 "camera_dump_share" -> (parentActivity ?: return).let { tele.helpers.TeleCameraDump.shareDump(it) }
+                 "update_sheet_preview" -> tele.ui.TeleUpdateSheet.showPreview(parentActivity)
++                "live_activity_preview" -> {
++                    if (tele.helpers.TeleLiveActivity.isPreviewRunning()) {
++                        tele.helpers.TeleLiveActivity.stopPreview()
++                    } else {
++                        tele.helpers.TeleLiveActivity.startPreview(15_000L)
++                        BulletinFactory.of(this)
++                            .createSimpleBulletin(R.raw.info, lc("Live Activity preview started for 15 seconds."))
++                            .show()
++                    }
++                    rows = pageRows()
++                    refresh()
++                }
+                 MODE_UPDATE_ACTION -> tele.helpers.TeleUpdater.pressButton(parentActivity)
+                 "gift_grid" -> presentFragment(TeleGiftGridActivity())
+                 "gift_studio" -> presentFragment(
+@@ -1949,12 +1963,20 @@ class TeleSettingsActivity @JvmOverloads constructor(
+ 
+     private val updaterListener = Runnable { if (mode == MODE_ROOT || mode == MODE_UPDATES) refresh() }
+ 
++    private val liveActivityListener = Runnable {
++        if (mode == MODE_DEBUG || mode == MODE_NOTIFICATIONS) {
++            rows = pageRows()
++            refresh()
++        }
++    }
++
+     // the password is set or removed in a dialog over the page
+     private val lockListener = Runnable { refresh() }
+ 
+     override fun onResume() {
+         super.onResume()
+         tele.helpers.TeleUpdater.addListener(updaterListener)
++        tele.helpers.TeleLiveActivity.addListener(liveActivityListener)
+         tele.helpers.StarsLock.addListener(lockListener)
+         if (mode == MODE_NEW) tele.helpers.TeleNewSettings.markSeen()
+         if (resumedOnce) {
+@@ -1968,6 +1990,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+     override fun onPause() {
+         super.onPause()
+         tele.helpers.TeleUpdater.removeListener(updaterListener)
++        tele.helpers.TeleLiveActivity.removeListener(liveActivityListener)
+         tele.helpers.StarsLock.removeListener(lockListener)
+     }
+ 
+@@ -3036,6 +3059,9 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                     rows.add(link("Online notifications", "peers_online", if (watched > 0) watched.toString() else "None", "tele-online-notify-people"))
+                 }
+                 rows.add(Row(TYPE_SHADOW))
++                rows.add(Row(TYPE_HEADER, "Live Activity"))
++                rows.add(link("Live Activity", TeleLiveActivitySettings.MODE_LIVE_ACTIVITY, tele.helpers.TeleLiveActivity.summary(), "tele-live-activity"))
++                rows.add(Row(TYPE_SHADOW))
+                 rows.add(Row(TYPE_HEADER, "Notification center"))
+                 rows.add(toggle("Notification center", TeleConfig.NOTICES))
+                 rows.add(toggle("Log rate limits", TeleConfig.NOTICES_LOG_LIMITS))
+@@ -3211,6 +3237,12 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "updates"),
+                 Row(TYPE_LINK, title = "Preview update sheet", mode = "update_sheet_preview", id = "tele-update-sheet-preview"),
++                Row(
++                    TYPE_LINK,
++                    title = if (tele.helpers.TeleLiveActivity.isPreviewRunning()) "Stop live preview" else "Test Live Activity (15 s)",
++                    mode = "live_activity_preview",
++                    id = "tele-live-activity-preview"
++                ),
+                 Row(TYPE_SHADOW)
+             )
+             MODE_BACKUP -> listOf(

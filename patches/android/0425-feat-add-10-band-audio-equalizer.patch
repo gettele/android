@@ -1,0 +1,1209 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 26 Dec 2026 01:18:25 +0300
+Subject: [PATCH] feat: add 10-band audio equalizer
+
+---
+ .../telegram/messenger/MediaController.java   |   2 +
+ .../ui/Components/AudioPlayerAlert.java       |   1 +
+ .../telegram/ui/Components/VideoPlayer.java   |  10 +-
+ .../java/org/telegram/ui/PhotoViewer.java     |   2 +
+ .../src/main/java/tele/TeleConfig.kt          |   6 +
+ TMessagesProj/src/main/java/tele/TeleHooks.kt |   3 +
+ .../main/java/tele/helpers/TeleEqualizer.kt   | 314 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  18 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  18 +
+ .../main/java/tele/ui/TeleAudioPlayerSheet.kt | 161 ++++++++-
+ .../main/java/tele/ui/TeleEqualizerView.kt    | 280 ++++++++++++++++
+ .../tele/ui/settings/TeleEqualizerActivity.kt | 174 ++++++++++
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   2 +
+ 13 files changed, 983 insertions(+), 8 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleEqualizer.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/TeleEqualizerView.kt
+ create mode 100644 TMessagesProj/src/main/java/tele/ui/settings/TeleEqualizerActivity.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
+index 8f2546da61..0c0320b820 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MediaController.java
+@@ -3712,6 +3712,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+                 clearPlaylist();
+             }
+             videoPlayer = new VideoPlayer();
++            videoPlayer.tele_equalizer = isVideo;
+             videoPlayer.tele_volumeGain = tele.helpers.MediaVolumes.gain(tele.helpers.MediaVolumes.forMessage(messageObject));
+             videoPlayer.setLooping(silent);
+             final RoundVideoEffect roundVideoEffect = RoundVideoEffect.forMessage(messageObject, cacheFile);
+@@ -3825,6 +3826,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
+             closeRoundPip();
+             try {
+                 audioPlayer = new VideoPlayer();
++                audioPlayer.tele_equalizer = messageObject.isMusic();
+                 audioPlayer.tele_volumeGain = tele.helpers.MediaVolumes.gain(tele.helpers.MediaVolumes.forMessage(messageObject));
+                 int tag = ++playerNum;
+                 audioPlayer.setDelegate(new VideoPlayer.VideoPlayerDelegate() {
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/AudioPlayerAlert.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/AudioPlayerAlert.java
+index 1483955198..9dd3cd954f 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/AudioPlayerAlert.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/AudioPlayerAlert.java
+@@ -2868,6 +2868,7 @@ public class AudioPlayerAlert extends BottomSheet implements NotificationCenter.
+             o.dismiss();
+             onSubItemClick(4);
+         });
++        tele.helpers.TeleEqualizer.addPlayerMenuOption(o, getContext(), this::dismiss);
+         if (castAvailable) {
+             castItem = o.add();
+             castItem.setTextAndIcon(getString(R.string.VideoPlayerChromecast), R.drawable.menu_video_chromecast);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayer.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayer.java
+index 1a6a12f41e..c96f3a3254 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/VideoPlayer.java
+@@ -134,6 +134,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
+     private DispatchQueue workerQueue;
+     private boolean isStory;
+ 
++    public boolean tele_equalizer;
+     public float tele_volumeGain = 1f;
+ 
+     public boolean createdWithAudioTrack() {
+@@ -305,7 +306,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
+ 
+         if (player == null) {
+             DefaultRenderersFactory factory;
+-            if (audioVisualizerDelegate != null) {
++            if (audioVisualizerDelegate != null || tele_equalizer) {
+                 factory = new AudioVisualizerRenderersFactory(ApplicationLoader.applicationContext);
+             } else {
+                 factory = new DefaultRenderersFactory(ApplicationLoader.applicationContext);
+@@ -1930,9 +1931,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
+             return new DefaultAudioSink.Builder(context)
+                     .setEnableFloatOutput(enableFloatOutput)
+                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+-                    .setAudioProcessors(new AudioProcessor[]{
+-                            new TeeAudioProcessor(new VisualizerBufferSink())
+-                    })
++                    .setAudioProcessors(tele.helpers.TeleEqualizer.buildProcessors(
++                            tele_equalizer,
++                            audioVisualizerDelegate != null ? new TeeAudioProcessor(new VisualizerBufferSink()) : null
++                    ))
+                     .build();
+         }
+     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index f537a299bb..e2a84e7751 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -10689,6 +10689,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                 videoPlayer.setOnQualityChangeListener(this::updateQualityItems);
+                 newPlayerCreated = true;
+             }
++            videoPlayer.tele_equalizer = true;
+             videoPlayer.tele_volumeGain = tele.helpers.MediaVolumes.gain(tele.helpers.MediaVolumes.forMessage(currentMessageObject));
+             if (videoTextureView != null) {
+                 videoPlayer.setTextureView(videoTextureView);
+@@ -21562,6 +21563,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+ 
+     private void tele_refreshVideoVolume() {
+         if (videoPlayer != null) {
++            videoPlayer.tele_equalizer = true;
+             videoPlayer.tele_volumeGain = tele.helpers.MediaVolumes.gain(tele.helpers.MediaVolumes.forMessage(currentMessageObject));
+             videoPlayer.setVolume(1.0f);
+             videoPlayer.setMute(CastSync.isActive() || muteVideo);
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index cbcd223c87..a7154485aa 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -458,6 +458,12 @@ object TeleConfig {
+     @JvmField
+     val FULLSCREEN_AUDIO_PLAYER = BoolItem("fullscreen_audio_player", false)
+     @JvmField
++    val EQUALIZER_ENABLED = BoolItem("equalizer_enabled", false)
++    @JvmField
++    val EQUALIZER_PRESET = StringItem("equalizer_preset", "flat")
++    @JvmField
++    val EQUALIZER_GAINS = StringItem("equalizer_gains", "")
++    @JvmField
+     val STICKER_SIZE = IntItem("sticker_size", 100)
+     @JvmField
+     val HIDE_CHANNEL_BOTTOM_BAR = BoolItem("hide_channel_bottom_bar", false)
+diff --git a/TMessagesProj/src/main/java/tele/TeleHooks.kt b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+index 78434eda41..ad17c558fa 100644
+--- a/TMessagesProj/src/main/java/tele/TeleHooks.kt
++++ b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+@@ -203,6 +203,9 @@ object TeleHooks {
+         if (item === TeleConfig.INLINE_VOLUME_CONTROLS) {
+             tele.helpers.VolumeControl.onToggled()
+         }
++        if (item === TeleConfig.EQUALIZER_ENABLED || item === TeleConfig.EQUALIZER_PRESET || item === TeleConfig.EQUALIZER_GAINS) {
++            tele.helpers.TeleEqualizer.onConfigChanged()
++        }
+         if (item === TeleConfig.AUTO_UPDATE) {
+             tele.helpers.TeleUpdater.onAutoUpdateChanged()
+         }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleEqualizer.kt b/TMessagesProj/src/main/java/tele/helpers/TeleEqualizer.kt
+new file mode 100644
+index 0000000000..691c4744d6
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleEqualizer.kt
+@@ -0,0 +1,314 @@
++package tele.helpers
++
++import android.app.Activity
++import android.content.Context
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor
++import androidx.media3.common.audio.BaseAudioProcessor
++import org.telegram.messenger.R
++import org.telegram.ui.Components.ItemOptions
++import org.telegram.ui.LaunchActivity
++import tele.TeleConfig
++import tele.ui.settings.TeleEqualizerActivity
++import java.nio.ByteBuffer
++import java.util.concurrent.CopyOnWriteArrayList
++import java.util.concurrent.atomic.AtomicInteger
++import kotlin.math.PI
++import kotlin.math.cos
++import kotlin.math.max
++import kotlin.math.min
++import kotlin.math.pow
++import kotlin.math.roundToLong
++import kotlin.math.sin
++
++/**
++ * 10-band music & video graphic equalizer using RBJ peaking biquads (Q = 1.41)
++ * with automatic headroom compensation. Voice and round video messages are untouched.
++ */
++object TeleEqualizer {
++
++    @JvmField
++    val FREQUENCIES = floatArrayOf(32f, 64f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
++
++    const val MIN_GAIN = -12f
++    const val MAX_GAIN = 12f
++    const val CUSTOM = "custom"
++
++    class Preset(val id: String, val titleKey: String, vararg val gains: Float) {
++        fun title(): String = TeleLowercase.lc(titleKey)
++    }
++
++    @JvmField
++    val PRESETS = arrayOf(
++        Preset("flat", "Flat", 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f),
++        Preset("bass", "Bass Boost", 7f, 6f, 5f, 3f, 1f, 0f, 0f, 0f, 0f, 0f),
++        Preset("superbass", "Super Bass", 10f, 9f, 7f, 4f, 1f, 0f, -1f, -1f, 0f, 0f),
++        Preset("rock", "Rock", 5f, 4f, 3f, 1f, -1f, -1f, 1f, 3f, 4f, 5f),
++        Preset("pop", "Pop", -1f, 0f, 2f, 4f, 5f, 4f, 2f, 0f, -1f, -1f),
++        Preset("electronic", "Electronic", 6f, 5f, 2f, 0f, -2f, 1f, 1f, 2f, 5f, 6f),
++        Preset("hiphop", "Hip-Hop", 6f, 5f, 2f, 3f, -1f, -1f, 1f, -1f, 2f, 3f),
++        Preset("vocal", "Vocal", -2f, -3f, -2f, 1f, 4f, 5f, 4f, 2f, 0f, -1f),
++        Preset("treble", "Treble Boost", 0f, 0f, 0f, 0f, 0f, 1f, 3f, 5f, 6f, 7f),
++        Preset("acoustic", "Acoustic", 4f, 4f, 3f, 1f, 2f, 2f, 3f, 3f, 3f, 2f),
++        Preset("loudness", "Loudness", 6f, 4f, 0f, 0f, -2f, 0f, -1f, -4f, 5f, 1f),
++    )
++
++    private val version = AtomicInteger(1)
++    private val listeners = CopyOnWriteArrayList<Runnable>()
++    @Volatile
++    private var cachedRaw: String? = null
++    @Volatile
++    private var cachedGains = FloatArray(FREQUENCIES.size)
++
++    @JvmStatic
++    fun addListener(r: Runnable) {
++        listeners.addIfAbsent(r)
++    }
++
++    @JvmStatic
++    fun removeListener(r: Runnable) {
++        listeners.remove(r)
++    }
++
++    private fun notifyChanged() {
++        version.incrementAndGet()
++        for (l in listeners) l.run()
++    }
++
++    @JvmStatic
++    fun isEnabled(): Boolean = TeleConfig.EQUALIZER_ENABLED.value
++
++    @JvmStatic
++    fun presetId(): String = TeleConfig.EQUALIZER_PRESET.value.ifEmpty { "flat" }
++
++    @JvmStatic
++    fun presetTitle(): String {
++        val id = presetId()
++        PRESETS.firstOrNull { it.id == id }?.let { return it.title() }
++        return TeleLowercase.lc("Custom")
++    }
++
++    @JvmStatic
++    fun summary(): String = if (isEnabled()) presetTitle() else TeleLowercase.lc("Off")
++
++    @JvmStatic
++    fun gains(): FloatArray {
++        val raw = TeleConfig.EQUALIZER_GAINS.value
++        if (raw == cachedRaw) return cachedGains.clone()
++        val parsed = FloatArray(FREQUENCIES.size)
++        if (raw.isNotEmpty()) {
++            val parts = raw.split(',')
++            if (parts.size == parsed.size) {
++                for (i in parsed.indices) {
++                    parsed[i] = parts[i].toFloatOrNull()?.coerceIn(MIN_GAIN, MAX_GAIN) ?: 0f
++                }
++            }
++        }
++        cachedGains = parsed
++        cachedRaw = raw
++        return parsed.clone()
++    }
++
++    @JvmStatic
++    fun setEnabled(value: Boolean) {
++        if (TeleConfig.EQUALIZER_ENABLED.value == value) return
++        TeleConfig.set(TeleConfig.EQUALIZER_ENABLED, value)
++        notifyChanged()
++    }
++
++    @JvmStatic
++    fun applyPreset(preset: Preset) {
++        val g = preset.gains.copyOf()
++        persist(g, preset.id)
++    }
++
++    @JvmStatic
++    fun setGain(band: Int, gain: Float) {
++        if (band !in FREQUENCIES.indices) return
++        val g = gains()
++        val clamped = gain.coerceIn(MIN_GAIN, MAX_GAIN)
++        if (g[band] == clamped && presetId() == CUSTOM) return
++        g[band] = clamped
++        persist(g, CUSTOM)
++    }
++
++    @JvmStatic
++    fun reset() {
++        applyPreset(PRESETS[0])
++    }
++
++    @JvmStatic
++    fun onConfigChanged() {
++        cachedRaw = null
++        notifyChanged()
++    }
++
++    private fun persist(g: FloatArray, preset: String) {
++        val serialized = g.joinToString(",") {
++            if (it == it.toInt().toFloat()) it.toInt().toString() else it.toString()
++        }
++        cachedGains = g.copyOf()
++        cachedRaw = serialized
++        TeleConfig.set(TeleConfig.EQUALIZER_GAINS, serialized)
++        TeleConfig.set(TeleConfig.EQUALIZER_PRESET, preset)
++        notifyChanged()
++    }
++
++    @JvmStatic
++    fun frequencyLabel(band: Int): String {
++        val f = FREQUENCIES[band]
++        return if (f >= 1000f) "${(f / 1000f).toInt()}k" else f.toInt().toString()
++    }
++
++    @JvmStatic
++    fun buildProcessors(equalizer: Boolean, extra: AudioProcessor?): Array<AudioProcessor> {
++        val list = ArrayList<AudioProcessor>(2)
++        if (equalizer) list.add(Processor())
++        if (extra != null) list.add(extra)
++        return list.toTypedArray()
++    }
++
++    /** Adds an Equalizer submenu to stock AudioPlayerAlert's overflow ItemOptions. */
++    @JvmStatic
++    fun addPlayerMenuOption(o: ItemOptions, context: Context, dismissPlayer: Runnable) {
++        val sub = o.makeSwipeback()
++        sub.add(R.drawable.ic_ab_back, TeleLowercase.lc("Back"), Runnable { o.closeSwipeback() })
++        sub.addGap()
++        sub.add(
++            if (isEnabled()) R.drawable.msg_cancel else R.drawable.msg_photo_settings,
++            TeleLowercase.lc(if (isEnabled()) "Turn off" else "Turn on"),
++            Runnable {
++                setEnabled(!isEnabled())
++                o.dismiss()
++            }
++        )
++        sub.add(R.drawable.msg_settings, TeleLowercase.lc("Open equalizer"), Runnable {
++            o.dismiss()
++            val host = (context as? LaunchActivity) ?: LaunchActivity.instance
++            if (host != null) {
++                dismissPlayer.run()
++                host.presentFragment(TeleEqualizerActivity())
++            }
++        })
++        sub.addGap()
++        val currentId = presetId()
++        for (preset in PRESETS) {
++            val active = isEnabled() && preset.id == currentId
++            sub.add(
++                if (active) R.drawable.msg_select else 0,
++                preset.title(),
++                Runnable {
++                    applyPreset(preset)
++                    if (!isEnabled()) setEnabled(true)
++                    o.dismiss()
++                }
++            )
++        }
++        val label = if (isEnabled()) {
++            TeleLowercase.lc("Equalizer") + " · " + presetTitle()
++        } else {
++            TeleLowercase.lc("Equalizer")
++        }
++        o.add(R.drawable.msg_photo_settings, label, Runnable { o.openSwipeback(sub) })
++        o.last?.setRightIcon(R.drawable.msg_arrowright)
++    }
++
++    /** Real-time 10-band RBJ peaking biquad processor for ExoPlayer PCM-16 audio streams. */
++    class Processor : BaseAudioProcessor() {
++        private var channels = 0
++        private var sampleRate = 0
++        private var appliedVersion = -1
++        private var active = false
++        private val bands = FREQUENCIES.size
++        private val b0 = DoubleArray(bands)
++        private val b1 = DoubleArray(bands)
++        private val b2 = DoubleArray(bands)
++        private val a1 = DoubleArray(bands)
++        private val a2 = DoubleArray(bands)
++        private var z1: Array<DoubleArray>? = null
++        private var z2: Array<DoubleArray>? = null
++        private var preGain = 1.0
++
++        override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
++            if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount < 1) {
++                return AudioProcessor.AudioFormat.NOT_SET
++            }
++            return inputAudioFormat
++        }
++
++        override fun onFlush() {
++            channels = inputAudioFormat.channelCount
++            sampleRate = inputAudioFormat.sampleRate
++            z1 = Array(max(channels, 1)) { DoubleArray(bands) }
++            z2 = Array(max(channels, 1)) { DoubleArray(bands) }
++            appliedVersion = -1
++        }
++
++        override fun onReset() {
++            z1 = null
++            z2 = null
++        }
++
++        private fun updateFilters() {
++            val v = version.get()
++            if (v == appliedVersion) return
++            appliedVersion = v
++            if (!isEnabled() || sampleRate <= 0) {
++                active = false
++                return
++            }
++            val g = gains()
++            var maxBoost = 0f
++            var any = false
++            for (i in 0 until bands) {
++                if (g[i] > maxBoost) maxBoost = g[i]
++                if (g[i] != 0f) any = true
++                val f = min(FREQUENCIES[i].toDouble(), sampleRate * 0.45)
++                val a = 10.0.pow(g[i] / 40.0)
++                val w = 2.0 * PI * f / sampleRate
++                val alpha = sin(w) / (2.0 * 1.41)
++                val cosW = cos(w)
++                val a0 = 1.0 + alpha / a
++                b0[i] = (1.0 + alpha * a) / a0
++                b1[i] = (-2.0 * cosW) / a0
++                b2[i] = (1.0 - alpha * a) / a0
++                a1[i] = (-2.0 * cosW) / a0
++                a2[i] = (1.0 - alpha / a) / a0
++            }
++            active = any
++            preGain = 10.0.pow(-maxBoost * 0.6 / 20.0)
++        }
++
++        override fun queueInput(inputBuffer: ByteBuffer) {
++            val remaining = inputBuffer.remaining()
++            if (remaining == 0) return
++            updateFilters()
++            val out = replaceOutputBuffer(remaining)
++            val s1All = z1
++            val s2All = z2
++            if (!active || channels <= 0 || s1All == null || s2All == null) {
++                out.put(inputBuffer)
++                out.flip()
++                return
++            }
++            val frames = remaining / (2 * channels)
++            for (n in 0 until frames) {
++                for (ch in 0 until channels) {
++                    var x = inputBuffer.short * preGain
++                    val s1 = s1All[ch]
++                    val s2 = s2All[ch]
++                    for (i in 0 until bands) {
++                        val y = b0[i] * x + s1[i]
++                        s1[i] = b1[i] * x - a1[i] * y + s2[i]
++                        s2[i] = b2[i] * x - a2[i] * y
++                        x = y
++                    }
++                    val clamped = x.roundToLong().coerceIn(-32768L, 32767L).toInt().toShort()
++                    out.putShort(clamped)
++                }
++            }
++            while (inputBuffer.hasRemaining()) out.put(inputBuffer.get())
++            out.flip()
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index 0024f0d388..4056acda0f 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -1168,6 +1168,24 @@ object TeleTextRu {
+         "Snow" to "Снег",
+         "Show in chat list" to "Показывать в списке чатов",
+         "Fullscreen music player" to "Полноэкранный аудиоплеер",
++        "Equalizer" to "Эквалайзер",
++        "Open equalizer" to "Открыть эквалайзер",
++        "Music and videos" to "Музыка и видео",
++        "Reset bands" to "Сбросить полосы",
++        "Applies to music and videos. Voice and round video messages keep Telegram's original sound." to "Работает для музыки и видео. Голосовые и кружки звучат как в оригинальном Telegram.",
++        "Flat" to "Ровный",
++        "Bass Boost" to "Бас",
++        "Super Bass" to "Супербас",
++        "Rock" to "Рок",
++        "Pop" to "Поп",
++        "Electronic" to "Электроника",
++        "Hip-Hop" to "Хип-хоп",
++        "Vocal" to "Вокал",
++        "Treble Boost" to "Высокие",
++        "Acoustic" to "Акустика",
++        "Loudness" to "Громкость",
++        "Turn on" to "Включить",
++        "Turn off" to "Выключить",
+         "Sticker size" to "Размер стикеров",
+         "Compact bottom bar" to "Компактная нижняя панель",
+         "Hidden (compact bar)" to "Скрыты (компактная панель)",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index b92b061b21..51dce1a9b0 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -1168,6 +1168,24 @@ object TeleTextUk {
+         "Snow" to "Сніг",
+         "Show in chat list" to "Показувати у списку чатів",
+         "Fullscreen music player" to "Повноекранний аудіоплеєр",
++        "Equalizer" to "Еквалайзер",
++        "Open equalizer" to "Відкрити еквалайзер",
++        "Music and videos" to "Музика та відео",
++        "Reset bands" to "Скинути смуги",
++        "Applies to music and videos. Voice and round video messages keep Telegram's original sound." to "Працює для музики та відео. Голосові та кружечки звучать як в оригінальному Telegram.",
++        "Flat" to "Рівний",
++        "Bass Boost" to "Бас",
++        "Super Bass" to "Супербас",
++        "Rock" to "Рок",
++        "Pop" to "Поп",
++        "Electronic" to "Електроніка",
++        "Hip-Hop" to "Хіп-хоп",
++        "Vocal" to "Вокал",
++        "Treble Boost" to "Високі",
++        "Acoustic" to "Акустика",
++        "Loudness" to "Гучність",
++        "Turn on" to "Увімкнути",
++        "Turn off" to "Вимкнути",
+         "Sticker size" to "Розмір стікерів",
+         "Compact bottom bar" to "Компактна нижня панель",
+         "Hidden (compact bar)" to "Приховано (компактна панель)",
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
+index a624a5f5db..f86c85d346 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
+@@ -150,6 +150,7 @@ class TeleAudioPlayerSheet(
+     private lateinit var playButton: GlassPlayButton
+     private lateinit var nextButton: GlassLottieButton
+     private lateinit var repeatButton: GlassIconButton
++    private lateinit var eqButton: GlassIconButton
+     private lateinit var queueButton: GlassIconButton
+     private lateinit var queueOverlay: FrameLayout
+     private lateinit var queueList: RecyclerView
+@@ -467,20 +468,26 @@ class TeleAudioPlayerSheet(
+         }
+         utilRow.addView(repeatButton, LayoutHelper.createLinear(46, 46))
+ 
++        val spacing = if (VolumeControl.enabled()) 20f else 28f
++        eqButton = GlassIconButton(context, glassFactory, glassColors, R.drawable.msg_photo_settings, 22).apply {
++            contentDescription = TeleLowercase.lc("Equalizer")
++            setOnClickListener { showEqualizerDialog() }
++        }
++        utilRow.addView(eqButton, LayoutHelper.createLinear(46, 46, spacing, 0f, 0f, 0f))
++        updateEqButtonState()
++
+         if (VolumeControl.enabled()) {
+             val volWrap = GlassContainer(context, glassFactory, glassColors)
+             val volBtn = VolumeControl.createButton(context, resourcesProvider, Color.WHITE, { MediaVolumes.MUSIC }, null, true)
+             volBtn.contentDescription = TeleLowercase.lc("Volume")
+             volWrap.addView(volBtn, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT, Gravity.CENTER))
+-            utilRow.addView(volWrap, LayoutHelper.createLinear(46, 46, 28f, 0f, 28f, 0f))
+-        } else {
+-            utilRow.addView(View(context), LinearLayout.LayoutParams(dp(72f), 1))
++            utilRow.addView(volWrap, LayoutHelper.createLinear(46, 46, spacing, 0f, 0f, 0f))
+         }
+ 
+         queueButton = GlassIconButton(context, glassFactory, glassColors, R.drawable.msg_list, 22).apply {
+             setOnClickListener { setQueueVisible(!queueVisible) }
+         }
+-        utilRow.addView(queueButton, LayoutHelper.createLinear(46, 46))
++        utilRow.addView(queueButton, LayoutHelper.createLinear(46, 46, spacing, 0f, 0f, 0f))
+         controlsCol.addView(utilRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+ 
+         playerLayer.addView(
+@@ -876,6 +883,12 @@ class TeleAudioPlayerSheet(
+                 openInChat(msg, activity)
+             })
+         }
++        val eqTitle = if (tele.helpers.TeleEqualizer.isEnabled()) {
++            TeleLowercase.lc("Equalizer") + " · " + tele.helpers.TeleEqualizer.presetTitle()
++        } else {
++            TeleLowercase.lc("Equalizer")
++        }
++        items.add(eqTitle to { showEqualizerDialog() })
+         if (items.isEmpty()) return
+ 
+         AlertDialog.Builder(context, resourcesProvider)
+@@ -885,6 +898,146 @@ class TeleAudioPlayerSheet(
+             .show()
+     }
+ 
++    private fun updateEqButtonState() {
++        if (!::eqButton.isInitialized) return
++        val on = tele.helpers.TeleEqualizer.isEnabled()
++        eqButton.setIcon(R.drawable.msg_photo_settings, if (on) Color.WHITE else 0x99FFFFFF.toInt())
++    }
++
++    private fun showEqualizerDialog() {
++        val dialog = Dialog(context, R.style.TransparentDialog)
++        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
++
++        val backdrop = FrameLayout(context).apply {
++            setBackgroundColor(0x88000000.toInt())
++            setOnClickListener { dialog.dismiss() }
++        }
++
++        val card = LinearLayout(context).apply {
++            orientation = LinearLayout.VERTICAL
++            isClickable = true
++            setPadding(dp(16f), dp(14f), dp(16f), dp(16f) + AndroidUtilities.navigationBarHeight)
++            background = android.graphics.drawable.GradientDrawable().apply {
++                setColor(0xEB18181C.toInt())
++                cornerRadii = floatArrayOf(dp(24f).toFloat(), dp(24f).toFloat(), dp(24f).toFloat(), dp(24f).toFloat(), 0f, 0f, 0f, 0f)
++            }
++        }
++
++        val handle = View(context).apply {
++            background = Theme.createRoundRectDrawable(dp(3f), 0x44FFFFFF)
++        }
++        card.addView(handle, LayoutHelper.createLinear(36, 4, Gravity.CENTER_HORIZONTAL, 0, 0, 0, 12))
++
++        val header = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            gravity = Gravity.CENTER_VERTICAL
++            setPadding(dp(4f), 0, dp(4f), dp(10f))
++        }
++        val title = TextView(context).apply {
++            text = TeleLowercase.lc("Equalizer")
++            setTextColor(Color.WHITE)
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
++            typeface = AndroidUtilities.bold()
++        }
++        header.addView(title, LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f))
++
++        val resetBtn = TextView(context).apply {
++            text = TeleLowercase.lc("Reset")
++            setTextColor(0xBBFFFFFF.toInt())
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
++            typeface = AndroidUtilities.bold()
++            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
++            background = Theme.createRoundRectDrawable(dp(14f), 0x22FFFFFF)
++        }
++        header.addView(resetBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0f, 0f, 10f, 0f))
++
++        val toggleBtn = TextView(context).apply {
++            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
++            typeface = AndroidUtilities.bold()
++            setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
++        }
++        header.addView(toggleBtn, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT))
++        card.addView(header, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++
++        val presetsScroll = android.widget.HorizontalScrollView(context).apply {
++            isHorizontalScrollBarEnabled = false
++        }
++        val presetsRow = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            setPadding(dp(2f), dp(2f), dp(2f), dp(8f))
++        }
++        presetsScroll.addView(presetsRow)
++        card.addView(presetsScroll, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
++
++        lateinit var eqView: TeleEqualizerView
++        fun sync() {
++            val on = tele.helpers.TeleEqualizer.isEnabled()
++            toggleBtn.text = TeleLowercase.lc(if (on) "On" else "Off")
++            toggleBtn.setTextColor(if (on) 0xFF111111.toInt() else Color.WHITE)
++            toggleBtn.background = Theme.createRoundRectDrawable(dp(14f), if (on) Color.WHITE else 0x26FFFFFF)
++            resetBtn.alpha = if (on) 1f else 0.45f
++            val selected = tele.helpers.TeleEqualizer.presetId()
++            for (i in 0 until presetsRow.childCount) {
++                val chip = presetsRow.getChildAt(i) as? TextView ?: continue
++                val sel = on && chip.tag == selected
++                chip.background = Theme.createRoundRectDrawable(dp(15f), if (sel) Color.WHITE else 0x22FFFFFF)
++                chip.setTextColor(if (sel) 0xFF111111.toInt() else Color.WHITE)
++            }
++            eqView.invalidate()
++            updateEqButtonState()
++        }
++
++        for (preset in tele.helpers.TeleEqualizer.PRESETS) {
++            val chip = TextView(context).apply {
++                tag = preset.id
++                text = preset.title()
++                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++                typeface = AndroidUtilities.bold()
++                gravity = Gravity.CENTER
++                setPadding(dp(13f), dp(6f), dp(13f), dp(6f))
++                setOnClickListener {
++                    tele.helpers.TeleEqualizer.applyPreset(preset)
++                    if (!tele.helpers.TeleEqualizer.isEnabled()) tele.helpers.TeleEqualizer.setEnabled(true)
++                    sync()
++                }
++            }
++            val lp = LinearLayout.LayoutParams(LayoutHelper.WRAP_CONTENT, dp(30f))
++            lp.rightMargin = dp(8f)
++            presetsRow.addView(chip, lp)
++        }
++
++        eqView = TeleEqualizerView(context, resourcesProvider, darkOverlay = true).apply {
++            onChanged = { sync() }
++        }
++        card.addView(eqView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 224, 0f, 4f, 0f, 0f))
++
++        toggleBtn.setOnClickListener {
++            tele.helpers.TeleEqualizer.setEnabled(!tele.helpers.TeleEqualizer.isEnabled())
++            sync()
++        }
++        resetBtn.setOnClickListener {
++            if (tele.helpers.TeleEqualizer.isEnabled()) {
++                tele.helpers.TeleEqualizer.reset()
++                sync()
++            }
++        }
++        sync()
++
++        backdrop.addView(card, FrameLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.BOTTOM))
++        dialog.setContentView(backdrop)
++        dialog.window?.let { w ->
++            w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
++            w.decorView.setPadding(0, 0, 0, 0)
++            w.attributes = w.attributes.apply {
++                width = WindowManager.LayoutParams.MATCH_PARENT
++                height = WindowManager.LayoutParams.MATCH_PARENT
++                gravity = Gravity.BOTTOM
++                dimAmount = 0f
++            }
++        }
++        dialog.show()
++    }
++
+     private fun openInChat(msg: MessageObject, activity: LaunchActivity) {
+         if (UserConfig.selectedAccount != currentAccount) {
+             activity.switchToAccount(currentAccount, true)
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleEqualizerView.kt b/TMessagesProj/src/main/java/tele/ui/TeleEqualizerView.kt
+new file mode 100644
+index 0000000000..d0be2aa1e2
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/TeleEqualizerView.kt
+@@ -0,0 +1,280 @@
++package tele.ui
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.DashPathEffect
++import android.graphics.LinearGradient
++import android.graphics.Paint
++import android.graphics.Path
++import android.graphics.RectF
++import android.graphics.Shader
++import android.view.HapticFeedbackConstants
++import android.view.MotionEvent
++import android.view.View
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.AndroidUtilities.dpf2
++import org.telegram.ui.ActionBar.Theme
++import tele.helpers.TeleEqualizer
++import kotlin.math.abs
++import kotlin.math.round
++
++/**
++ * Interactive 10-band graphic equalizer with smooth response curve, gradient fill,
++ * 0 dB snap haptic and live dB pill while dragging.
++ */
++class TeleEqualizerView(
++    context: Context,
++    private val resourceProvider: Theme.ResourcesProvider? = null,
++    private val darkOverlay: Boolean = false
++) : View(context) {
++
++    var onChanged: (() -> Unit)? = null
++
++    private var activeBand = -1
++    private var lastSnappedZero = false
++
++    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeWidth = dpf2(1f)
++    }
++    private val zeroLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeWidth = dpf2(1f)
++        pathEffect = DashPathEffect(floatArrayOf(dpf2(4f), dpf2(4f)), 0f)
++    }
++    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        strokeCap = Paint.Cap.ROUND
++        strokeWidth = dpf2(3.5f)
++    }
++    private val activeTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        strokeCap = Paint.Cap.ROUND
++        strokeWidth = dpf2(3.5f)
++    }
++    private val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeCap = Paint.Cap.ROUND
++        strokeJoin = Paint.Join.ROUND
++        strokeWidth = dpf2(2.2f)
++    }
++    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.FILL
++    }
++    private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.FILL
++    }
++    private val knobRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        style = Paint.Style.STROKE
++        strokeWidth = dpf2(2f)
++    }
++    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        textAlign = Paint.Align.CENTER
++        textSize = dpf2(10.5f)
++        typeface = AndroidUtilities.bold()
++    }
++    private val dbLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        textAlign = Paint.Align.LEFT
++        textSize = dpf2(9.5f)
++    }
++    private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
++    private val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
++        textAlign = Paint.Align.CENTER
++        textSize = dpf2(11.5f)
++        typeface = AndroidUtilities.bold()
++    }
++
++    private val curvePath = Path()
++    private val fillPath = Path()
++    private val pillRect = RectF()
++    private val xs = FloatArray(TeleEqualizer.FREQUENCIES.size)
++    private val ys = FloatArray(TeleEqualizer.FREQUENCIES.size)
++
++    private fun padLeft(): Float = dpf2(28f)
++    private fun padRight(): Float = dpf2(14f)
++    private fun padTop(): Float = dpf2(26f)
++    private fun padBottom(): Float = dpf2(28f)
++
++    override fun onDraw(canvas: Canvas) {
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0f || h <= 0f) return
++
++        val enabled = TeleEqualizer.isEnabled()
++        val accent = if (darkOverlay) Color.WHITE else Theme.getColor(Theme.key_featuredStickers_addButton, resourceProvider)
++        val textCol = if (darkOverlay) Color.WHITE else Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourceProvider)
++        val surfaceCol = if (darkOverlay) 0xFF1C1C1E.toInt() else Theme.getColor(Theme.key_windowBackgroundWhite, resourceProvider)
++
++        val alphaMul = if (enabled) 1f else 0.42f
++        val left = padLeft()
++        val right = w - padRight()
++        val top = padTop()
++        val bottom = h - padBottom()
++        val zeroY = (top + bottom) / 2f
++        val spanY = (bottom - top) / 2f
++
++        // Grid guides (+12 / 0 / -12)
++        gridPaint.color = ColorUtils.setAlphaComponent(textCol, (34 * alphaMul).toInt())
++        zeroLinePaint.color = ColorUtils.setAlphaComponent(textCol, (90 * alphaMul).toInt())
++        canvas.drawLine(left, top, right, top, gridPaint)
++        canvas.drawLine(left, zeroY, right, zeroY, zeroLinePaint)
++        canvas.drawLine(left, bottom, right, bottom, gridPaint)
++
++        dbLabelPaint.color = ColorUtils.setAlphaComponent(textCol, (165 * alphaMul).toInt())
++        val fm = dbLabelPaint.fontMetrics
++        val textMid = -(fm.ascent + fm.descent) / 2f
++        canvas.drawText("+12", dpf2(4f), top + textMid, dbLabelPaint)
++        canvas.drawText("0", dpf2(10f), zeroY + textMid, dbLabelPaint)
++        canvas.drawText("-12", dpf2(5f), bottom + textMid, dbLabelPaint)
++
++        val gains = TeleEqualizer.gains()
++        val count = gains.size
++        val stepX = if (count > 1) (right - left) / (count - 1).toFloat() else 0f
++
++        for (i in 0 until count) {
++            xs[i] = left + stepX * i
++            val norm = (gains[i] / TeleEqualizer.MAX_GAIN).coerceIn(-1f, 1f)
++            ys[i] = zeroY - norm * spanY
++        }
++
++        // Smooth response curve & vertical gradient fill
++        curvePath.reset()
++        fillPath.reset()
++        curvePath.moveTo(xs[0], ys[0])
++        fillPath.moveTo(xs[0], zeroY)
++        fillPath.lineTo(xs[0], ys[0])
++        for (i in 0 until count - 1) {
++            val midX = (xs[i] + xs[i + 1]) / 2f
++            curvePath.cubicTo(midX, ys[i], midX, ys[i + 1], xs[i + 1], ys[i + 1])
++            fillPath.cubicTo(midX, ys[i], midX, ys[i + 1], xs[i + 1], ys[i + 1])
++        }
++        fillPath.lineTo(xs[count - 1], zeroY)
++        fillPath.close()
++
++        fillPaint.shader = LinearGradient(
++            0f, top, 0f, bottom,
++            intArrayOf(
++                ColorUtils.setAlphaComponent(accent, (68 * alphaMul).toInt()),
++                ColorUtils.setAlphaComponent(accent, (10 * alphaMul).toInt()),
++                ColorUtils.setAlphaComponent(accent, (52 * alphaMul).toInt())
++            ),
++            floatArrayOf(0f, 0.5f, 1f),
++            Shader.TileMode.CLAMP
++        )
++        canvas.drawPath(fillPath, fillPaint)
++
++        curvePaint.color = ColorUtils.setAlphaComponent(accent, (215 * alphaMul).toInt())
++        canvas.drawPath(curvePath, curvePaint)
++
++        // Vertical tracks, thumbs, and frequency labels
++        trackPaint.color = ColorUtils.setAlphaComponent(textCol, (44 * alphaMul).toInt())
++        activeTrackPaint.color = ColorUtils.setAlphaComponent(accent, (235 * alphaMul).toInt())
++        knobPaint.color = if (darkOverlay) Color.WHITE else surfaceCol
++        knobRingPaint.color = ColorUtils.setAlphaComponent(accent, (255 * alphaMul).toInt())
++
++        for (i in 0 until count) {
++            val cx = xs[i]
++            val cy = ys[i]
++            canvas.drawLine(cx, top, cx, bottom, trackPaint)
++            if (abs(cy - zeroY) > dpf2(1f)) {
++                canvas.drawLine(cx, zeroY, cx, cy, activeTrackPaint)
++            }
++            val r = if (i == activeBand) dpf2(7.5f) else dpf2(5.5f)
++            if (darkOverlay) {
++                knobPaint.color = ColorUtils.setAlphaComponent(Color.WHITE, (255 * alphaMul).toInt())
++                canvas.drawCircle(cx, cy, r, knobPaint)
++            } else {
++                knobPaint.color = surfaceCol
++                canvas.drawCircle(cx, cy, r, knobPaint)
++                canvas.drawCircle(cx, cy, r, knobRingPaint)
++            }
++            labelPaint.color = ColorUtils.setAlphaComponent(
++                if (i == activeBand) accent else textCol,
++                ((if (i == activeBand) 255 else 175) * alphaMul).toInt()
++            )
++            canvas.drawText(TeleEqualizer.frequencyLabel(i), cx, h - dpf2(7f), labelPaint)
++        }
++
++        // Live dB pill above active band while dragging
++        if (activeBand in 0 until count) {
++            val g = gains[activeBand]
++            val txt = formatGain(g)
++            val tw = pillTextPaint.measureText(txt)
++            val pw = tw + dpf2(14f)
++            val ph = dpf2(20f)
++            val cx = xs[activeBand].coerceIn(pw / 2f + dpf2(4f), w - pw / 2f - dpf2(4f))
++            val py = (ys[activeBand] - dpf2(26f)).coerceAtLeast(dpf2(2f))
++            pillRect.set(cx - pw / 2f, py, cx + pw / 2f, py + ph)
++            pillBgPaint.color = if (darkOverlay) 0xEEFFFFFF.toInt() else accent
++            canvas.drawRoundRect(pillRect, ph / 2f, ph / 2f, pillBgPaint)
++            pillTextPaint.color = if (darkOverlay) 0xFF111111.toInt() else Theme.getColor(Theme.key_featuredStickers_buttonText, resourceProvider)
++            val pfm = pillTextPaint.fontMetrics
++            canvas.drawText(txt, cx, pillRect.centerY() - (pfm.ascent + pfm.descent) / 2f, pillTextPaint)
++        }
++    }
++
++    private fun formatGain(v: Float): String {
++        val sign = if (v > 0f) "+" else ""
++        val num = if (v == v.toInt().toFloat()) v.toInt().toString() else String.format(java.util.Locale.US, "%.1f", v)
++        return "$sign$num dB"
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++        val w = width.toFloat()
++        val h = height.toFloat()
++        if (w <= 0f || h <= 0f) return false
++        val count = TeleEqualizer.FREQUENCIES.size
++        val left = padLeft()
++        val right = w - padRight()
++        val top = padTop()
++        val bottom = h - padBottom()
++        val zeroY = (top + bottom) / 2f
++        val spanY = (bottom - top) / 2f
++        val stepX = if (count > 1) (right - left) / (count - 1).toFloat() else 1f
++
++        when (event.actionMasked) {
++            MotionEvent.ACTION_DOWN -> {
++                parent?.requestDisallowInterceptTouchEvent(true)
++                activeBand = round((event.x - left) / stepX).toInt().coerceIn(0, count - 1)
++                lastSnappedZero = TeleEqualizer.gains()[activeBand] == 0f
++                updateBandFromY(event.y, zeroY, spanY)
++                return true
++            }
++            MotionEvent.ACTION_MOVE -> {
++                if (activeBand in 0 until count) {
++                    updateBandFromY(event.y, zeroY, spanY)
++                    return true
++                }
++            }
++            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
++                activeBand = -1
++                parent?.requestDisallowInterceptTouchEvent(false)
++                invalidate()
++                return true
++            }
++        }
++        return super.onTouchEvent(event)
++    }
++
++    private fun updateBandFromY(y: Float, zeroY: Float, spanY: Float) {
++        if (spanY <= 0f || activeBand < 0) return
++        val raw = ((zeroY - y) / spanY) * TeleEqualizer.MAX_GAIN
++        // 0.5 dB step with gentle snap to 0 dB
++        var stepped = (round(raw * 2f) / 2f).coerceIn(TeleEqualizer.MIN_GAIN, TeleEqualizer.MAX_GAIN)
++        if (abs(stepped) <= 0.5f && abs(raw) < 0.45f) {
++            stepped = 0f
++        }
++        val atZero = stepped == 0f
++        if (atZero && !lastSnappedZero) {
++            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
++        }
++        lastSnappedZero = atZero
++        if (!TeleEqualizer.isEnabled()) {
++            TeleEqualizer.setEnabled(true)
++        }
++        TeleEqualizer.setGain(activeBand, stepped)
++        onChanged?.invoke()
++        invalidate()
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleEqualizerActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleEqualizerActivity.kt
+new file mode 100644
+index 0000000000..266c82671b
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleEqualizerActivity.kt
+@@ -0,0 +1,174 @@
++package tele.ui.settings
++
++import android.content.Context
++import android.graphics.drawable.GradientDrawable
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.View
++import android.widget.FrameLayout
++import android.widget.HorizontalScrollView
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.core.graphics.ColorUtils
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.AndroidUtilities.dp
++import org.telegram.messenger.R
++import org.telegram.ui.ActionBar.ActionBar
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.LayoutHelper
++import org.telegram.ui.Components.UItem
++import org.telegram.ui.Components.UniversalAdapter
++import org.telegram.ui.Components.UniversalRecyclerView
++import tele.helpers.TeleEqualizer
++import tele.helpers.TeleLowercase
++import tele.ui.TeleBaseFragment
++import tele.ui.TeleEqualizerView
++
++/** 10-band audio equalizer settings screen (tele -> Interface -> Playback -> Equalizer). */
++class TeleEqualizerActivity : TeleBaseFragment() {
++
++    private var listView: UniversalRecyclerView? = null
++    private var presetsStrip: LinearLayout? = null
++    private var presetsScroll: HorizontalScrollView? = null
++    private var eqView: TeleEqualizerView? = null
++    private val eqListener = Runnable { refreshUi() }
++
++    override fun onFragmentCreate(): Boolean {
++        TeleEqualizer.addListener(eqListener)
++        return super.onFragmentCreate()
++    }
++
++    override fun onFragmentDestroy() {
++        TeleEqualizer.removeListener(eqListener)
++        super.onFragmentDestroy()
++    }
++
++    override fun createView(context: Context): View {
++        actionBar.setBackButtonImage(R.drawable.ic_ab_back)
++        actionBar.setAllowOverlayTitle(true)
++        actionBar.setTitle(TeleLowercase.lc("Equalizer"))
++        actionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
++            override fun onItemClick(id: Int) {
++                if (id == -1) finishFragment()
++            }
++        })
++
++        val root = FrameLayout(context)
++        root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider))
++        val list = UniversalRecyclerView(this, this::fillItems, this::onClick, null)
++        list.setSections()
++        list.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider))
++        listView = list
++
++        root.addView(list, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
++        actionBar.setAddToContainer(false)
++        root.addView(actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat()))
++        installGlass(root, list)
++        fragmentView = root
++        return root
++    }
++
++    private fun refreshUi() {
++        updatePresetChips()
++        eqView?.invalidate()
++        listView?.adapter?.update(true)
++    }
++
++    private fun presetsView(context: Context): View {
++        presetsScroll?.let {
++            updatePresetChips()
++            return it
++        }
++        val scroll = HorizontalScrollView(context).apply {
++            isHorizontalScrollBarEnabled = false
++            setPadding(0, dp(10f), 0, dp(6f))
++            clipToPadding = false
++        }
++        val strip = LinearLayout(context).apply {
++            orientation = LinearLayout.HORIZONTAL
++            setPadding(dp(14f), 0, dp(14f), 0)
++        }
++        for (preset in TeleEqualizer.PRESETS) {
++            val chip = TextView(context).apply {
++                tag = preset.id
++                text = preset.title()
++                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
++                typeface = AndroidUtilities.bold()
++                gravity = Gravity.CENTER
++                setPadding(dp(14f), dp(6f), dp(14f), dp(6f))
++                setOnClickListener {
++                    TeleEqualizer.applyPreset(preset)
++                    if (!TeleEqualizer.isEnabled()) TeleEqualizer.setEnabled(true)
++                }
++            }
++            val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32f))
++            lp.rightMargin = dp(8f)
++            strip.addView(chip, lp)
++        }
++        scroll.addView(strip)
++        presetsStrip = strip
++        presetsScroll = scroll
++        updatePresetChips()
++        return scroll
++    }
++
++    private fun updatePresetChips() {
++        val strip = presetsStrip ?: return
++        val enabled = TeleEqualizer.isEnabled()
++        val selected = TeleEqualizer.presetId()
++        val accent = Theme.getColor(Theme.key_featuredStickers_addButton, resourceProvider)
++        val onAccent = Theme.getColor(Theme.key_featuredStickers_buttonText, resourceProvider)
++        val text = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider)
++        val inactiveBg = ColorUtils.setAlphaComponent(text, 18)
++        for (i in 0 until strip.childCount) {
++            val chip = strip.getChildAt(i) as? TextView ?: continue
++            val isSel = enabled && chip.tag == selected
++            chip.background = GradientDrawable().apply {
++                cornerRadius = dp(16f).toFloat()
++                setColor(if (isSel) accent else inactiveBg)
++            }
++            chip.setTextColor(if (isSel) onAccent else ColorUtils.setAlphaComponent(text, if (enabled) 220 else 130))
++        }
++    }
++
++    private fun eqCardView(context: Context): View {
++        eqView?.let {
++            it.invalidate()
++            return it
++        }
++        val view = TeleEqualizerView(context, resourceProvider, darkOverlay = false).apply {
++            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(236f))
++            minimumHeight = dp(236f)
++            setPadding(0, dp(6f), 0, dp(8f))
++            onChanged = { updatePresetChips() }
++        }
++        eqView = view
++        return view
++    }
++
++    private fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
++        val ctx = context ?: return
++        val enabled = TeleEqualizer.isEnabled()
++        items.add(UItem.asHeader(TeleLowercase.lc("Music and videos")))
++        items.add(UItem.asCheck(ID_ENABLE, TeleLowercase.lc("Equalizer")).setChecked(enabled))
++        items.add(UItem.asCustom(ID_PRESETS, presetsView(ctx)))
++        items.add(UItem.asCustom(ID_BANDS, eqCardView(ctx)))
++        items.add(UItem.asButton(ID_RESET, TeleLowercase.lc("Reset bands"), "").setEnabled(enabled))
++        items.add(UItem.asShadow(TeleLowercase.lc("Applies to music and videos. Voice and round video messages keep Telegram's original sound.")))
++    }
++
++    private fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
++        when (item.id) {
++            ID_ENABLE -> TeleEqualizer.setEnabled(!TeleEqualizer.isEnabled())
++            ID_RESET -> if (TeleEqualizer.isEnabled()) TeleEqualizer.reset()
++        }
++    }
++
++    companion object {
++        const val MODE_EQUALIZER = "tele_equalizer"
++        private const val ID_ENABLE = 1
++        private const val ID_PRESETS = 2
++        private const val ID_BANDS = 3
++        private const val ID_RESET = 4
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index e69abd6b56..09f48ce259 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1731,6 +1731,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 TeleNoticesActivity.MODE_NOTICES -> presentFragment(TeleNoticesActivity())
+                 TeleDraftsActivity.MODE_DRAFTS -> presentFragment(TeleDraftsActivity())
+                 TeleBookmarksActivity.MODE_BOOKMARKS -> presentFragment(TeleBookmarksActivity.of(UserConfig.selectedAccount))
++                TeleEqualizerActivity.MODE_EQUALIZER -> presentFragment(TeleEqualizerActivity())
+                 MODE_RULES -> presentFragment(TeleRulesActivity())
+                 "backup_export" -> exportSettings()
+                 "local_password" -> tele.ui.StarsLockUi.openSetup(parentActivity ?: return, resourceProvider)
+@@ -2775,6 +2776,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Playback"),
+                 toggle("Fullscreen music player", TeleConfig.FULLSCREEN_AUDIO_PLAYER),
++                link("Equalizer", TeleEqualizerActivity.MODE_EQUALIZER, tele.helpers.TeleEqualizer.summary(), "tele-equalizer"),
+                 toggle("Volume controls in the players", TeleConfig.INLINE_VOLUME_CONTROLS),
+                 toggle("Volume keys don't unmute videos", TeleConfig.VOLUME_KEYS_KEEP_MUTED),
+                 toggle("Remember where shorter media stopped", TeleConfig.SHORT_MEDIA_POSITION),

@@ -330,6 +330,7 @@ Adds the QuickJS-ng JNI host, per-account script runtimes, grants and sandboxing
 | [`0302-fix-run-fetch-and-message-decorators-asynchronously.patch`](../patches/android/0302-fix-run-fetch-and-message-decorators-asynchronously.patch) |
 | [`0303-feat-group-installed-scripts-together.patch`](../patches/android/0303-feat-group-installed-scripts-together.patch) |
 | [`0304-fix-make-script-logs-selectable.patch`](../patches/android/0304-fix-make-script-logs-selectable.patch) |
+| [`0428-feat-let-scripts-set-temporary-theme-accent-and-read.patch`](../patches/android/0428-feat-let-scripts-set-temporary-theme-accent-and-read.patch) |
 
 <a id="a013"></a>
 
@@ -510,6 +511,7 @@ The Edit tabs screen opens from a row under the settings toggle and from the lon
 | patch |
 |---|
 | [`0337-feat-add-customizable-bottom-tabs.patch`](../patches/android/0337-feat-add-customizable-bottom-tabs.patch) |
+| [`0420-feat-add-compact-bottom-bar-mode.patch`](../patches/android/0420-feat-add-compact-bottom-bar-mode.patch) |
 
 <a id="a024"></a>
 
@@ -719,4 +721,76 @@ Adds a `tele -> interface -> Lists` toggle (default off) that disables `GridZoom
 | patch |
 |---|
 | [`0418-feat-disable-pinch-zoom-in-media-grids.patch`](../patches/android/0418-feat-disable-pinch-zoom-in-media-grids.patch) |
+
+<a id="a041"></a>
+
+## A041 — Sticker size slider
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> chats -> Sticker size` slider (`50%` to `100%`, default `100%`) with a live chat preview using a tele mascot sticker and dynamic preview messages.
+
+| patch |
+|---|
+| [`0419-feat-add-sticker-size-setting.patch`](../patches/android/0419-feat-add-sticker-size-setting.patch) |
+
+<a id="a042"></a>
+
+## A042 — Only hide own phone number
+
+**Type:** `original` · **Status:** `active`
+
+Adds a sub-toggle under `tele -> privacy -> Hide phone numbers in profiles` to hide only the active user's own phone number in settings, profiles and verification reminders while leaving other users' phone numbers visible.
+
+| patch |
+|---|
+| [`0421-feat-allow-hiding-only-own-phone-number.patch`](../patches/android/0421-feat-allow-hiding-only-own-phone-number.patch) |
+
+<a id="a043"></a>
+
+## A043 — Hide bottom bar in channels
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> chats` toggle (default off) that hides the bottom Mute/Unmute and Gift bar in read-only channels you are already subscribed to while keeping Join and Discussion controls intact.
+
+| patch |
+|---|
+| [`0422-feat-hide-bottom-bar-in-channels.patch`](../patches/android/0422-feat-hide-bottom-bar-in-channels.patch) |
+
+<a id="a044"></a>
+
+## A044 — 10-band audio equalizer
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> interface -> Playback -> Audio equalizer` screen with a 10-band RBJ peaking software EQ (32 Hz to 16 kHz), interactive draggable frequency curve, presets and direct access from both the fullscreen and stock audio players.
+
+| patch |
+|---|
+| [`0425-feat-add-10-band-audio-equalizer.patch`](../patches/android/0425-feat-add-10-band-audio-equalizer.patch) |
+
+<a id="a045"></a>
+
+## A045 — Live Activity status bar updates
+
+**Type:** `original` · **Status:** `active`
+
+Adds Android 16+ Promoted Ongoing Live Updates (`tele -> notifications -> Live Activity`, default off) showing active user downloads with mascot progress tracking, new message previews with AvatarShape-matched avatars and cross-device read sync, optional music playback progress, background status timer, and up to three customizable quick-toggle buttons.
+
+| patch |
+|---|
+| [`0426-feat-add-Live-Activity-status-bar-updates.patch`](../patches/android/0426-feat-add-Live-Activity-status-bar-updates.patch) |
+
+<a id="a046"></a>
+
+## A046 — Accent from playing music
+
+**Type:** `original` · **Status:** `active`
+
+Adds a `tele -> interface -> Appearance` toggle (default off) that temporarily tints the active Material or built-in Telegram theme accent from the cover of the currently playing song using inline stripped thumbnails and lightweight document thumbnails without waiting for the full audio file to download, restoring the user's own accent when playback stops.
+
+| patch |
+|---|
+| [`0429-feat-add-toggle-to-tint-theme-accent-from-playing-mu.patch`](../patches/android/0429-feat-add-toggle-to-tint-theme-accent-from-playing-mu.patch) |
 

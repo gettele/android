@@ -196,7 +196,15 @@ tg.connection()
 
 `tg.openChat` opens a chat or a message. `accounts.list` returns the activated accounts. `tg.connection()` is `1` when the app is connected.
 
-`tg.app.theme.setDark(true)` is the same switch as the day and night toggle in the chat list, with the theme names the user picked; `tg.app.theme.isDark()` reads it (both need `app`).
+`tg.app.theme.setDark(true)` is the same switch as the day and night toggle in the chat list, with the theme names the user picked; `tg.app.theme.isDark()` reads it (both need `app` for writes).
+
+```ts
+tg.app.theme.accent()             // '#7b61ff' or null when the active theme has no accent
+tg.app.theme.setAccent('#7b61ff') // needs app; temporary override
+tg.app.theme.resetAccent()        // needs app; restores the user's own color
+```
+
+`setAccent` temporarily overrides the active theme's accent color (works on both Material themes and built-in themes such as Classic, Day, Arctic, Dark Blue and Night) without overwriting the user's saved accent, Material color or source, and updates visible screens in place without reloading them. It accepts `#rgb`, `#rrggbb`, `#aarrggbb` (with or without `#`) or an RGB/ARGB integer, and throws `TeleError('unsupported', ...)` on custom `.attheme` files that do not support accents. Stopping or unloading the script automatically resets its override and restores the user's own accent.
 
 ### intercepting links
 
@@ -228,12 +236,13 @@ The call that is going on now, or `null`: `{ state, muted, video, outgoing, user
 ### the player
 
 ```ts
-const track = tg.app.player.current()                    // free
-const dispose = tg.app.player.onChange((track) => {})    // free
+const track = tg.app.player.current()                    // needs app
+const cover = tg.app.player.cover()                      // needs app
+const dispose = tg.app.player.onChange((track) => {})    // needs app
 tg.app.player.pause()                                    // needs app
 ```
 
-The app's media player: music files, voice and round video messages, whatever account plays them. `current()` returns `{ type, title, performer, duration, position, playing, chatId, messageId, documentId }` or `null`; `play`, `pause`, `toggle`, `stop`, `next` and `previous` control it. `onChange` fires when the track or its play state changes, and its disposer removes the listener.
+The app's media player: music files, voice and round video messages, whatever account plays them. `current()` returns `{ type, title, performer, duration, position, playing, chatId, messageId, documentId }` or `null`; `cover()` returns `{ bytes: Uint8Array, mimeType: 'image/jpeg', width, height, accent: '#rrggbb' | null }` (downscaled to at most 128×128, with `accent` extracted by the Material palette quantizer) or `null` when the current track has no artwork; `play`, `pause`, `toggle`, `stop`, `next` and `previous` control it. `onChange` fires when the track or its play state changes, and its disposer removes the listener.
 
 ### the message field
 
@@ -350,7 +359,7 @@ Quick translate caches up to 32 successful translations in memory for one hour (
 
 - settings entries, commands, keyboard shortcuts, message-field buttons and profile rows;
 - the outgoing-message interceptor, the full message in the notification hook, the attach panel for shared files, and the field of a chat that is not open; keyboard shortcuts are desktop-only.
-- file pickers and file access, and the theme beyond day and night;
+- file pickers and file access, and the theme beyond day, night and accent;
 - local messages, the widget layer and module imports from `tele`.
 
 ## errors and limits

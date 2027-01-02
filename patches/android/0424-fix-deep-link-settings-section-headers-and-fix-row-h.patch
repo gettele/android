@@ -1,0 +1,250 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 26 Dec 2026 01:04:41 +0300
+Subject: [PATCH] fix: deep-link settings section headers and fix row highlight
+ positioning
+
+---
+ .../java/tele/helpers/TeleSettingsLinks.kt    |  14 ++-
+ .../java/tele/ui/settings/TeleChatActivity.kt |   4 +-
+ .../tele/ui/settings/TeleSettingsActivity.kt  | 112 ++++++++++++------
+ 3 files changed, 94 insertions(+), 36 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt b/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
+index e7f0650902..0e0521d7e0 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleSettingsLinks.kt
+@@ -23,6 +23,7 @@ object TeleSettingsLinks {
+         "profiles-and-ids" to TeleSettingsActivity.MODE_PROFILES_IDS,
+         "ids" to TeleSettingsActivity.MODE_PROFILES_IDS,
+         "bots" to TeleSettingsActivity.MODE_BOTS,
++        "scripts" to TeleSettingsActivity.MODE_SCRIPTS,
+         "debug" to TeleSettingsActivity.MODE_DEBUG,
+         "money" to TeleSettingsActivity.MODE_MONEY,
+         "server" to TeleSettingsActivity.MODE_SERVER,
+@@ -168,6 +169,14 @@ object TeleSettingsLinks {
+     private fun slugify(text: String): String =
+         text.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.joinToString("-")
+ 
++    /** Re-resolves page-only stored links against their visible path text so section headers jump too. */
++    @JvmStatic
++    fun upgradeLink(url: String, rawText: String): String {
++        val parsed = parse(url) ?: return url
++        if (parsed.id != null) return url
++        return whereLink(emptyList(), rawText) ?: url
++    }
++
+     /**
+      * The link of the setting a changelog entry names: its options first, then the segments
+      * of its place from the end, then the page of its place; null when the place is not tele's.
+@@ -179,7 +188,8 @@ object TeleSettingsLinks {
+         if (segments.isEmpty() || !segments.first().equals("tele", ignoreCase = true)) return null
+         val page = if (segments.size > 1) SLUGS[slugify(segments[1])] else null
+         fun linkFor(id: String): String {
+-            val slug = page?.let { PAGE_SLUGS[TeleSettingsActivity.canonicalMode(it)] }
++            val actualPage = TeleSettingsActivity.pageOf(id, page) ?: page
++            val slug = actualPage?.let { PAGE_SLUGS[TeleSettingsActivity.canonicalMode(it)] }
+             val target = DESKTOP_OF[id] ?: id
+             return if (slug != null) "$BASE/$slug/$target" else link(id)
+         }
+@@ -195,7 +205,7 @@ object TeleSettingsLinks {
+         val from = if (page != null) 2 else 1
+         while (i >= from) {
+             val segment = segments[i]
+-            val id = resolve(slugify(segment)) ?: TeleSettingsActivity.idForTitle(segment)
++            val id = resolve(slugify(segment)) ?: TeleSettingsActivity.idForTitle(segment, page)
+             if (id != null) return linkFor(id)
+             i--
+         }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
+index be861ebb5c..56b48b36a7 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleChatActivity.kt
+@@ -57,10 +57,12 @@ class TeleChatActivity : TeleBaseFragment(), NotificationCenter.NotificationCent
+             val start = sb.getSpanStart(span)
+             val end = sb.getSpanEnd(span)
+             if (start < 0 || end <= start) continue
++            val raw = sb.subSequence(start, end).toString().trim()
++            val resolvedUrl = TeleSettingsLinks.upgradeLink(span.url, raw)
+             // ReplacementSpan collapses [start, end) to a single glyph, so getOffsetForHorizontal
+             // returns only start or end; SPAN_INCLUSIVE_INCLUSIVE ensures getSpans(off, off) hits on both edges
+             sb.removeSpan(span)
+-            sb.setSpan(org.telegram.ui.Components.URLSpanReplacement(span.url), start, end, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
++            sb.setSpan(org.telegram.ui.Components.URLSpanReplacement(resolvedUrl), start, end, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+             sb.setSpan(WherePillSpan(), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+             changed = true
+         }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 310c8888eb..e69abd6b56 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1324,21 +1324,19 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         else -> "tele"
+     }
+ 
++    private var resumedOnce = false
++
+     override fun createView(context: Context): View {
+         screenContext = context
+         // the search opens the section on the row it points to
+         val page = buildRows(mode, jumpId != null || jumpTo != null)
+         val target = if (jumpId != null) page.firstOrNull { idOf(it) == jumpId } else jumpTo?.let { title -> page.firstOrNull { it.title == title } }
+-        val targetKey = target?.item?.key
++        val targetKey = target?.item?.key ?: target?.id
+         if (targetKey != null) {
+             // a child of a group is shown when its group is expanded
+             parentKeyOf(targetKey)?.let { expandedGroups.add(it) }
+         }
+-        teleSearchRow = when {
+-            jumpId != null -> withGroups(page).indexOfFirst { idOf(it) == jumpId }
+-            jumpTo != null -> withGroups(page).indexOfFirst { it.title == jumpTo }
+-            else -> -1
+-        }
++        teleSearchRow = jumpIndex(withGroups(page))
+         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back)
+         simpleActionBar.setTitle(lc(sectionTitle()))
+         simpleActionBar.setActionBarMenuOnItemClick(object : ActionBar.ActionBarMenuOnItemClick() {
+@@ -1383,15 +1381,14 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         if ((jumpId != null || jumpTo != null) && teleSearchRow >= 0) {
+             val list = listView!!
+             val targetRow = teleSearchRow
+-            var scrolled = false
+             list.post {
+-                list.highlightRow(RecyclerListView.IntReturnCallback {
+-                    if (!scrolled) {
+-                        scrolled = true
+-                        (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(targetRow, AndroidUtilities.dp(60f))
++                if (listView !== list || teleSearchRow != targetRow) return@post
++                (list.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(targetRow, AndroidUtilities.dp(100f))
++                AndroidUtilities.runOnUIThread({
++                    if (listView === list && teleSearchRow == targetRow) {
++                        list.highlightRow { targetRow }
+                     }
+-                    targetRow
+-                })
++                }, 220)
+             }
+         }
+         return fragmentView
+@@ -1959,9 +1956,12 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         tele.helpers.TeleUpdater.addListener(updaterListener)
+         tele.helpers.StarsLock.addListener(lockListener)
+         if (mode == MODE_NEW) tele.helpers.TeleNewSettings.markSeen()
+-        // the counts of the privacy lists change after the pickers
+-        rows = pageRows()
+-        refresh()
++        if (resumedOnce) {
++            // the counts of the privacy lists change after the pickers
++            rows = pageRows()
++            refresh()
++        }
++        resumedOnce = true
+     }
+ 
+     override fun onPause() {
+@@ -1979,6 +1979,22 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         listView?.adapter?.update(false)
+     }
+ 
++    private fun jumpIndex(list: List<Row>): Int = when {
++        jumpId != null -> {
++            val direct = list.indexOfFirst { idOf(it) == jumpId }
++            if (direct >= 0) {
++                direct
++            } else if (jumpId.startsWith(SECTION_ID_PREFIX)) {
++                list.indexOfFirst { row -> row.type == TYPE_HEADER && headerId(row.title.orEmpty()) == jumpId }
++                    .let { if (it > 0) it else -1 }
++            } else {
++                -1
++            }
++        }
++        jumpTo != null -> list.indexOfFirst { it.title == jumpTo }
++        else -> -1
++    }
++
+     private fun lc(text: String): String = TeleLowercase.lc(text)
+ 
+     // the title template and the server url are the user's own text
+@@ -2152,35 +2168,65 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             idOf(row)?.let { TeleSettingsLinks.link(it) }
+                 ?: if (row.type == TYPE_LINK_ICON) row.mode?.let { TeleSettingsLinks.pageLink(it) } else null
+ 
+-        /** The page that holds the row: the preferred one first, then the root and the sections. */
++        const val SECTION_ID_PREFIX = "tele-section-"
++
++        @JvmStatic
++        fun headerId(title: String): String =
++            SECTION_ID_PREFIX + title.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }.joinToString("-")
++
++        private fun matchesHeader(row: Row, index: Int, id: String): Boolean =
++            index > 0 && row.type == TYPE_HEADER && headerId(row.title.orEmpty()) == id
++
++        /** The page that holds the row or section header: the preferred one first, then the root and the sections. */
+         @JvmStatic
+         fun pageOf(id: String, preferred: String?): String? {
+-            val pages = listOfNotNull(preferred) + MODE_ROOT + SECTION_SPECS.map { it.mode } + MODE_MENU
++            val seen = HashSet<String>()
++            val pages = (listOfNotNull(preferred?.let(::canonicalMode)) + MODE_ROOT + SECTION_SPECS.map { it.mode } + MODE_MENU)
++                .filter { seen.add(it) }
++            if (id.startsWith(SECTION_ID_PREFIX)) {
++                return pages.firstOrNull { page ->
++                    buildRows(page, true).withIndex().any { (i, row) -> matchesHeader(row, i, id) }
++                }
++            }
+             // the rows hidden behind a parent toggle count: the link opens their page
+             return pages.firstOrNull { page -> buildRows(page, true).any { idOf(it) == id } }
+         }
+ 
+-        // the lowercase names of the rows that have an id: a changelog item names its setting at the end of its place
+-        private val titleIds: Map<String, String> by lazy {
+-            val map = HashMap<String, String>()
+-            for (mode in SECTION_SPECS.map { it.mode } + MODE_ROOT) {
+-                for (row in buildRows(mode, true)) {
+-                    val title = row.title ?: continue
++        private fun plainTitle(title: String): String = title.lowercase().replace(Regex(" \\(.*\\)$"), "").trim()
++
++        /** The id of the row or section header with this name, preferring [preferred] page; UI thread. */
++        @JvmStatic
++        @JvmOverloads
++        fun idForTitle(title: String, preferred: String? = null): String? {
++            val key = plainTitle(title)
++            if (key.isEmpty()) return null
++            val wantedHeader = headerId(title)
++            fun findRow(page: String): String? {
++                for (row in buildRows(page, true)) {
++                    val rowTitle = row.title ?: continue
+                     if (row.type == TYPE_HEADER || row.type == TYPE_SHADOW || row.type == TYPE_CUSTOM) continue
+                     val id = idOf(row) ?: continue
+-                    val key = plainTitle(title)
+-                    if (!map.containsKey(key)) map[key] = id
++                    if (plainTitle(rowTitle) == key) return id
+                 }
++                return null
++            }
++            fun findHeader(page: String): String? =
++                if (buildRows(page, true).withIndex().any { (i, row) -> matchesHeader(row, i, wantedHeader) }) wantedHeader else null
++            val pref = preferred?.let(::canonicalMode)
++            if (pref != null) {
++                findRow(pref)?.let { return it }
++                findHeader(pref)?.let { return it }
+             }
+-            map
++            val others = (SECTION_SPECS.map { it.mode } + MODE_ROOT).filter { it != pref }
++            for (page in others) {
++                findRow(page)?.let { return it }
++            }
++            for (page in others) {
++                findHeader(page)?.let { return it }
++            }
++            return null
+         }
+ 
+-        private fun plainTitle(title: String): String = title.lowercase().replace(Regex(" \\(.*\\)$"), "").trim()
+-
+-        /** The id of the row with this name, or null; UI thread. */
+-        @JvmStatic
+-        fun idForTitle(title: String): String? = titleIds[plainTitle(title)]
+-
+         private const val TYPE_HEADER = 0
+         private const val TYPE_VALUE = 1
+         private const val TYPE_TOGGLE = 2

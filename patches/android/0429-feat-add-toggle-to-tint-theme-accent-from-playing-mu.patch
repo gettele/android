@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 10:17:40 +0300
+Subject: [PATCH] feat: add toggle to tint theme accent from playing music
+ cover
+
+---
+ .../src/main/java/tele/TeleConfig.kt          |   2 +
+ TMessagesProj/src/main/java/tele/TeleHooks.kt |   4 +
+ .../main/java/tele/helpers/TeleMusicAccent.kt | 260 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |   2 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |   2 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   2 +
+ 6 files changed, 272 insertions(+)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleMusicAccent.kt
+
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index 698458232a..e8c5f2949c 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -686,6 +686,8 @@ object TeleConfig {
+     @JvmField
+     val MATERIAL_THEME = BoolItem("material_theme", false)
+     @JvmField
++    val MUSIC_ACCENT = BoolItem("music_accent", false)
++    @JvmField
+     val MATERIAL_SNAPSHOT_VALID = BoolItem("material_snapshot", false)
+     @JvmField
+     val MATERIAL_SNAPSHOT_THEME = StringItem("material_snapshot_theme", "")
+diff --git a/TMessagesProj/src/main/java/tele/TeleHooks.kt b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+index 5aec1ee9aa..53a3baba05 100644
+--- a/TMessagesProj/src/main/java/tele/TeleHooks.kt
++++ b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+@@ -52,6 +52,7 @@ object TeleHooks {
+         tele.helpers.TeleMentions.install()
+         tele.scripting.Scripts.init()
+         tele.helpers.MaterialTheme.init()
++        tele.helpers.TeleMusicAccent.init()
+         for (account in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
+             if (UserConfig.getInstance(account).isClientActivated) {
+                 tele.helpers.MoneyIncoming.start(account)
+@@ -145,6 +146,9 @@ object TeleHooks {
+         if (item === TeleConfig.MATERIAL_THEME) {
+             tele.helpers.MaterialTheme.onToggle(TeleConfig.MATERIAL_THEME.value)
+         }
++        if (item === TeleConfig.MUSIC_ACCENT) {
++            tele.helpers.TeleMusicAccent.onToggle(TeleConfig.MUSIC_ACCENT.value)
++        }
+         if (item === TeleConfig.MATERIAL_SOURCE || item === TeleConfig.MATERIAL_SEED || item === TeleConfig.MATERIAL_AMOLED) {
+             tele.helpers.MaterialTheme.onOptionsChanged()
+         }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleMusicAccent.kt b/TMessagesProj/src/main/java/tele/helpers/TeleMusicAccent.kt
+new file mode 100644
+index 0000000000..3a05588675
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleMusicAccent.kt
+@@ -0,0 +1,260 @@
++package tele.helpers
++
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.util.LruCache
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.FileLoader
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.ImageLoader
++import org.telegram.messenger.ImageLocation
++import org.telegram.messenger.MediaController
++import org.telegram.messenger.MessageObject
++import org.telegram.messenger.NotificationCenter
++import org.telegram.messenger.UserConfig
++import org.telegram.messenger.Utilities
++import org.telegram.tgnet.TLRPC
++import tele.TeleConfig
++import java.io.File
++import kotlin.math.max
++import kotlin.math.roundToInt
++
++/**
++ * Tints the active theme's accent color from the cover of the currently playing song.
++ * Uses instant stripped thumbnails and lightweight document thumbnails so it never waits
++ * for the entire audio file to finish downloading.
++ */
++object TeleMusicAccent {
++
++    private const val OWNER = "tele:music_accent"
++    private const val MAX_SAMPLE_DIMENSION = 96
++
++    private val seedCache = LruCache<String, Int>(48)
++    private var installed = false
++    private var generation = 0
++    private var currentTrackKey: String? = null
++    private var hasCrispAccent = false
++    private var pendingThumbFile: String? = null
++    private var pendingAudioFile: String? = null
++    private var pendingArtworkUrl: String? = null
++
++    private val accountObserver = NotificationCenter.NotificationCenterDelegate { id, _, args ->
++        if (!TeleConfig.MUSIC_ACCENT.value) return@NotificationCenterDelegate
++        when (id) {
++            NotificationCenter.messagePlayingDidStart,
++            NotificationCenter.messagePlayingPlayStateChanged,
++            NotificationCenter.messagePlayingDidReset -> refresh()
++            NotificationCenter.fileLoaded -> {
++                val fileName = args.getOrNull(0) as? String ?: return@NotificationCenterDelegate
++                if (fileName == pendingThumbFile || fileName == pendingAudioFile) {
++                    refresh()
++                }
++            }
++            NotificationCenter.httpFileDidLoad -> {
++                val url = args.getOrNull(0) as? String ?: return@NotificationCenterDelegate
++                if (url == pendingArtworkUrl) {
++                    refresh()
++                }
++            }
++        }
++    }
++
++    @JvmStatic
++    fun init() {
++        AndroidUtilities.runOnUIThread {
++            if (installed) return@runOnUIThread
++            installed = true
++            for (account in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
++                val nc = NotificationCenter.getInstance(account)
++                nc.addObserver(accountObserver, NotificationCenter.messagePlayingDidStart)
++                nc.addObserver(accountObserver, NotificationCenter.messagePlayingPlayStateChanged)
++                nc.addObserver(accountObserver, NotificationCenter.messagePlayingDidReset)
++                nc.addObserver(accountObserver, NotificationCenter.fileLoaded)
++                nc.addObserver(accountObserver, NotificationCenter.httpFileDidLoad)
++            }
++            if (TeleConfig.MUSIC_ACCENT.value) {
++                refresh()
++            }
++        }
++    }
++
++    @JvmStatic
++    fun onToggle(enabled: Boolean) {
++        AndroidUtilities.runOnUIThread {
++            if (!installed) init()
++            if (enabled) {
++                currentTrackKey = null
++                hasCrispAccent = false
++                refresh()
++            } else {
++                clear()
++            }
++        }
++    }
++
++    private fun clear() {
++        generation++
++        currentTrackKey = null
++        hasCrispAccent = false
++        pendingThumbFile = null
++        pendingAudioFile = null
++        pendingArtworkUrl = null
++        MaterialTheme.resetScriptAccent(OWNER)
++    }
++
++    private fun refresh() {
++        if (!TeleConfig.MUSIC_ACCENT.value) {
++            clear()
++            return
++        }
++        val mc = MediaController.getInstance()
++        val msg = mc.playingMessageObject
++        if (msg == null || !msg.isMusic()) {
++            clear()
++            return
++        }
++        if (!MaterialTheme.supportsScriptAccent()) return
++
++        val doc = msg.document
++        val trackKey = "${msg.currentAccount}:${msg.dialogId}:${msg.id}:${doc?.id ?: 0L}"
++        val trackChanged = trackKey != currentTrackKey
++        if (trackChanged) {
++            currentTrackKey = trackKey
++            hasCrispAccent = false
++            pendingThumbFile = null
++            pendingAudioFile = null
++            pendingArtworkUrl = null
++        }
++        if (hasCrispAccent) return
++
++        seedCache.get(trackKey)?.let { cached ->
++            hasCrispAccent = true
++            MaterialTheme.setScriptAccent(OWNER, cached)
++            return
++        }
++
++        // 1. Embedded ID3 artwork (already decoded when the track is cached on disk)
++        val audioCover = mc.audioInfo?.let { it.smallCover ?: it.cover }?.takeIf { !it.isRecycled }
++        if (audioCover != null) {
++            extractFromBitmap(audioCover, trackKey, crisp = true)
++            return
++        }
++
++        // 2. Document thumbnail (~5-15 KB) — decode immediately if on disk, else request it
++        val thumb = doc?.let { FileLoader.getClosestPhotoSizeWithSize(it.thumbs, 160) }
++            ?.takeIf { it is TLRPC.TL_photoSize || it is TLRPC.TL_photoSizeProgressive }
++        if (thumb != null && doc != null) {
++            val loader = FileLoader.getInstance(msg.currentAccount)
++            val path = loader.getPathToAttach(thumb, true)
++            if (path != null && path.exists() && path.length() > 0L) {
++                extractFromFile(path, trackKey, crisp = true)
++                return
++            }
++            pendingThumbFile = FileLoader.getAttachFileName(thumb)
++            loader.loadFile(ImageLocation.getForDocument(thumb, doc), msg, "jpg", FileLoader.PRIORITY_NORMAL, 1)
++        }
++
++        // 3. Cached HTTP artwork URL if available
++        val artworkUrl = msg.getArtworkUrl(true)
++        if (!artworkUrl.isNullOrEmpty()) {
++            val httpFile = ImageLoader.getHttpFilePath(artworkUrl, "jpg")
++            if (httpFile != null && httpFile.exists() && httpFile.length() > 0L) {
++                extractFromFile(httpFile, trackKey, crisp = true)
++                return
++            }
++            pendingArtworkUrl = artworkUrl
++        }
++
++        // Watch the audio file as a last resort for tracks with embedded ID3 cover only
++        if (doc != null) {
++            pendingAudioFile = FileLoader.getAttachFileName(doc)
++        }
++
++        // 4. Instant 0 ms fallback: inline stripped thumbnail embedded in doc.thumbs
++        val stripped = doc?.thumbs?.firstOrNull { it is TLRPC.TL_photoStrippedSize } as? TLRPC.TL_photoStrippedSize
++        val strippedBytes = stripped?.bytes
++        if (strippedBytes != null && strippedBytes.isNotEmpty()) {
++            extractFromStripped(strippedBytes, trackKey)
++            return
++        }
++
++        // Track switched to one with no immediate cover: restore user's accent while waiting
++        if (trackChanged) {
++            MaterialTheme.resetScriptAccent(OWNER)
++        }
++    }
++
++    private fun extractFromBitmap(source: Bitmap, trackKey: String, crisp: Boolean) {
++        val sample = scaledCopy(source) ?: return
++        val gen = ++generation
++        Utilities.globalQueue.postRunnable {
++            val seed = try {
++                MaterialPalette.seedOfBitmap(sample)
++            } catch (e: Throwable) {
++                FileLog.e(e)
++                null
++            } finally {
++                if (!sample.isRecycled) sample.recycle()
++            }
++            deliver(gen, trackKey, seed, crisp)
++        }
++    }
++
++    private fun extractFromFile(file: File, trackKey: String, crisp: Boolean) {
++        val gen = ++generation
++        Utilities.globalQueue.postRunnable {
++            val seed = runCatching {
++                val bmp = BitmapFactory.decodeFile(file.absolutePath) ?: return@runCatching null
++                try {
++                    MaterialPalette.seedOfBitmap(bmp)
++                } finally {
++                    if (!bmp.isRecycled) bmp.recycle()
++                }
++            }.getOrNull()
++            deliver(gen, trackKey, seed, crisp)
++        }
++    }
++
++    private fun extractFromStripped(bytes: ByteArray, trackKey: String) {
++        val copy = bytes.copyOf()
++        val gen = ++generation
++        Utilities.globalQueue.postRunnable {
++            val seed = runCatching {
++                val bmp = ImageLoader.getStrippedPhotoBitmap(copy, "b") ?: return@runCatching null
++                try {
++                    MaterialPalette.seedOfBitmap(bmp)
++                } finally {
++                    if (!bmp.isRecycled) bmp.recycle()
++                }
++            }.getOrNull()
++            deliver(gen, trackKey, seed, crisp = false)
++        }
++    }
++
++    private fun deliver(gen: Int, trackKey: String, seed: Int?, crisp: Boolean) {
++        AndroidUtilities.runOnUIThread {
++            if (gen != generation || trackKey != currentTrackKey || !TeleConfig.MUSIC_ACCENT.value) return@runOnUIThread
++            if (seed == null) {
++                if (crisp) MaterialTheme.resetScriptAccent(OWNER)
++                return@runOnUIThread
++            }
++            if (crisp) {
++                hasCrispAccent = true
++                seedCache.put(trackKey, seed)
++            }
++            if (MaterialTheme.supportsScriptAccent()) {
++                MaterialTheme.setScriptAccent(OWNER, seed)
++            }
++        }
++    }
++
++    private fun scaledCopy(source: Bitmap): Bitmap? {
++        val w = source.width
++        val h = source.height
++        if (w <= 0 || h <= 0 || source.isRecycled) return null
++        val ratio = if (max(w, h) > MAX_SAMPLE_DIMENSION) MAX_SAMPLE_DIMENSION.toFloat() / max(w, h).toFloat() else 1f
++        val tw = (w * ratio).roundToInt().coerceAtLeast(1)
++        val th = (h * ratio).roundToInt().coerceAtLeast(1)
++        return runCatching { Bitmap.createScaledBitmap(source, tw, th, true) }.getOrNull()
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index f09148d946..bb4570e350 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -2081,6 +2081,8 @@ object TeleTextRu {
+         "Long-pressing the floating date while scrolling opens the chat calendar; tapping still jumps up." to "Долгое нажатие на плавающую дату при прокрутке открывает календарь чата; обычный тап по-прежнему листает вверх.",
+         "Generate stock theme colors" to "Генерация цветов стандартных тем",
+         "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Добавляет в «Настройки чатов» генератор акцентов и фона чата для стандартных тем Telegram из системной палитры или картинки.",
++        "Accent from playing music" to "Акцент из обложки трека",
++        "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops." to "Подстраивает цвет акцента активной темы под обложку играющего трека и возвращает ваш цвет после остановки.",
+         "Generate theme colors" to "Сгенерировать цвета темы",
+         "Edit theme colors" to "Редактировать цвета темы",
+         "Generated theme" to "Сгенерированная тема",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 55119546eb..4d04358c16 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -2081,6 +2081,8 @@ object TeleTextUk {
+         "Long-pressing the floating date while scrolling opens the chat calendar; tapping still jumps up." to "Довге натискання на плаваючу дату під час прокручування відкриває календар чату; звичайний тап і далі гортає вгору.",
+         "Generate stock theme colors" to "Генерація кольорів стандартних тем",
+         "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Додає в «Налаштування чатів» генератор акцентів і фону чату для стандартних тем Telegram із системної палітри або зображення.",
++        "Accent from playing music" to "Акцент з обкладинки треку",
++        "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops." to "Підлаштовує колір акценту активної теми під обкладинку треку, що грає, і повертає ваш колір після зупинки.",
+         "Generate theme colors" to "Згенерувати кольори теми",
+         "Edit theme colors" to "Редагувати кольори теми",
+         "Generated theme" to "Згенерована тема",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 5c33fe9f45..10e7211c32 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -2516,6 +2516,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Emoji button above attach" to "Moves the emoji button above the left attach button to widen the message field.",
+             "Fonts" to "Choose custom fonts per UI role or import .ttf, .otf, and .ttc files.",
+             "Generate stock theme colors" to "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image.",
++            "Accent from playing music" to "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops.",
+         )
+ 
+         private fun toggle(title: String, item: Item<*>) = Row(TYPE_TOGGLE, title = title, subtitle = DESCRIPTIONS[title], item = item)
+@@ -2546,6 +2547,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 rows.add(toggle("AMOLED black", TeleConfig.MATERIAL_AMOLED))
+             }
+             rows.add(toggle("Generate stock theme colors", TeleConfig.STOCK_THEME_COLORS))
++            rows.add(toggle("Accent from playing music", TeleConfig.MUSIC_ACCENT))
+             rows.add(Row(TYPE_SHADOW))
+             return rows
+         }

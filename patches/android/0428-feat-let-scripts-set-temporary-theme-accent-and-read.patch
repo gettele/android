@@ -1,0 +1,1067 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 10:11:51 +0300
+Subject: [PATCH] feat: let scripts set temporary theme accent and read player
+ cover
+
+Closes #14
+---
+ .../main/assets/tele/scripting/bootstrap.js   |  76 ++++++---
+ .../src/main/assets/tele/scripting/runtime.js |   5 +
+ .../java/org/telegram/ui/ActionBar/Theme.java |  43 ++++-
+ .../java/org/telegram/ui/ProfileActivity.java |  17 +-
+ .../org/telegram/ui/ViewPagerActivity.java    |   5 +-
+ .../main/java/tele/helpers/MaterialPalette.kt |  38 ++++-
+ .../main/java/tele/helpers/MaterialTheme.kt   | 147 ++++++++++++++++++
+ .../java/tele/scripting/ScriptCompletions.kt  |  30 ++++
+ .../main/java/tele/scripting/ScriptPlayer.kt  |  97 +++++++++++-
+ .../main/java/tele/scripting/ScriptRuntime.kt |  49 +++++-
+ .../main/java/tele/scripting/ScriptTypes.kt   |  40 +++++
+ .../src/main/java/tele/ui/TeleBaseFragment.kt |   5 +
+ .../src/main/java/tele/ui/TeleProfilePhoto.kt |   7 +
+ .../tele/ui/settings/TeleScriptsActivity.kt   |  36 +++--
+ 14 files changed, 542 insertions(+), 53 deletions(-)
+
+diff --git a/TMessagesProj/src/main/assets/tele/scripting/bootstrap.js b/TMessagesProj/src/main/assets/tele/scripting/bootstrap.js
+index d0bf724cd5..c0e80f9042 100644
+--- a/TMessagesProj/src/main/assets/tele/scripting/bootstrap.js
++++ b/TMessagesProj/src/main/assets/tele/scripting/bootstrap.js
+@@ -49,6 +49,32 @@
+ 		return value;
+ 	};
+ 
++	const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
++	const B64_LOOKUP = new Int16Array(128).fill(-1);
++	for (let i = 0; i < B64_ALPHABET.length; i++) {
++		B64_LOOKUP[B64_ALPHABET.charCodeAt(i)] = i;
++	}
++	const base64ToBytes = (text) => {
++		const clean = String(text ?? '').replace(/[^A-Za-z0-9+/=]/g, '');
++		const len = clean.length;
++		let pad = 0;
++		if (len >= 2 && clean[len - 1] === '=') pad++;
++		if (len >= 2 && clean[len - 2] === '=') pad++;
++		const out = new Uint8Array(Math.max(0, ((len * 3) >> 2) - pad));
++		let p = 0;
++		for (let i = 0; i < len; i += 4) {
++			const a = B64_LOOKUP[clean.charCodeAt(i) & 127];
++			const b = B64_LOOKUP[clean.charCodeAt(i + 1) & 127];
++			const c = clean[i + 2] === '=' ? -1 : B64_LOOKUP[clean.charCodeAt(i + 2) & 127];
++			const d = clean[i + 3] === '=' ? -1 : B64_LOOKUP[clean.charCodeAt(i + 3) & 127];
++			if (a < 0 || b < 0) break;
++			out[p++] = (a << 2) | (b >> 4);
++			if (c >= 0 && p < out.length) out[p++] = ((b & 15) << 4) | (c >> 2);
++			if (d >= 0 && p < out.length) out[p++] = ((c & 3) << 6) | d;
++		}
++		return out;
++	};
++
+ 	const host = (name, value) => {
+ 		const text = value === undefined ? null : JSON.stringify(encode(value));
+ 		const raw = __teleHost(name, text);
+@@ -525,9 +551,6 @@
+ 		decorateMessage: (peer, id, decoration, token) => {
+ 			return host('decorate.message', { peer, id: String(id), decoration: decoration ?? null, token: token ?? null });
+ 		},
+-		themeSetDark: () => {
+-			throw new TeleError('unsupported', 'changing the theme is not available on android yet');
+-		},
+ 		themeColor: () => {
+ 			throw new TeleError('unsupported', 'theme colors are not available on android yet');
+ 		},
+@@ -539,6 +562,17 @@
+ 		windowSetBadge: unsupported('changing the desktop window badge'),
+ 		windowFlash: unsupported('flashing the desktop window'),
+ 		playerCurrent: () => host('player.current'),
++		playerCover: () => {
++			const raw = host('player.cover');
++			if (!raw) return null;
++			return {
++				bytes: base64ToBytes(raw.base64),
++				mimeType: String(raw.mimeType ?? 'image/jpeg'),
++				width: Number(raw.width ?? 0),
++				height: Number(raw.height ?? 0),
++				accent: raw.accent == null ? null : String(raw.accent),
++			};
++		},
+ 		playerControl: (action) => host('player.control', String(action ?? '')),
+ 		playerOnChange: (callback) => {
+ 			if (typeof callback !== 'function') {
+@@ -613,6 +647,13 @@
+ 		themeSetDark: (dark) => {
+ 			host('theme.set', !!dark);
+ 		},
++		themeAccent: () => host('theme.accent'),
++		themeSetAccent: (color) => {
++			host('theme.setAccent', { color });
++		},
++		themeResetAccent: () => {
++			host('theme.resetAccent');
++		},
+ 		toast: (text) => {
+ 			host('toast', String(text ?? ''));
+ 		},
+@@ -755,6 +796,13 @@
+ 					host('theme.set', !!dark);
+ 				},
+ 				isDark: () => !!host('theme.get'),
++				accent: () => host('theme.accent'),
++				setAccent: (color) => {
++					host('theme.setAccent', { color });
++				},
++				resetAccent: () => {
++					host('theme.resetAccent');
++				},
+ 			},
+ 		},
+ 		schedule: (options, callback) => {
+@@ -829,16 +877,10 @@
+ 	}
+ 	if (typeof globalThis.atob !== 'function') {
+ 		globalThis.atob = (text) => {
+-			const clean = String(text).replace(/[^A-Za-z0-9+/=]/g, '');
++			const bytes = base64ToBytes(text);
+ 			let result = '';
+-			for (let i = 0; i < clean.length; i += 4) {
+-				const a = clean.charCodeAt(i) - 65;
+-				const b = clean.charCodeAt(i + 1) - 65;
+-				const c = clean[i + 2] === '=' ? -1 : clean.charCodeAt(i + 2) - 65;
+-				const d = clean[i + 3] === '=' ? -1 : clean.charCodeAt(i + 3) - 65;
+-				result += String.fromCharCode((a << 2) | (b >> 4));
+-				if (c !== -1) result += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+-				if (d !== -1) result += String.fromCharCode(((c & 3) << 6) | d);
++			for (let i = 0; i < bytes.length; i++) {
++				result += String.fromCharCode(bytes[i]);
+ 			}
+ 			return result;
+ 		};
+@@ -956,16 +998,6 @@
+ 		return btoa(binary);
+ 	};
+ 
+-	const base64ToBytes = (b64) => {
+-		if (!b64) return new Uint8Array(0);
+-		const raw = atob(b64);
+-		const bytes = new Uint8Array(raw.length);
+-		for (let i = 0; i < raw.length; ++i) {
+-			bytes[i] = raw.charCodeAt(i);
+-		}
+-		return bytes;
+-	};
+-
+ 	given.fetchAbort = (id) => host('fetch.stream.cancel', Number(id ?? 0));
+ 	given.fetchCancel = (id) => host('fetch.stream.cancel', Number(id ?? 0));
+ 	given.fetchStart = (url, method, headers, payload, timeout, maxSize, redirect) => {
+diff --git a/TMessagesProj/src/main/assets/tele/scripting/runtime.js b/TMessagesProj/src/main/assets/tele/scripting/runtime.js
+index a8f1918c95..27362e039b 100644
+--- a/TMessagesProj/src/main/assets/tele/scripting/runtime.js
++++ b/TMessagesProj/src/main/assets/tele/scripting/runtime.js
+@@ -1594,7 +1594,11 @@
+ 			app: {
+ 				theme: Object.freeze({
+ 					get: () => given.themeGet(),
++					isDark: () => Boolean(given.themeGet()),
+ 					setDark: (dark) => given.themeSetDark(Boolean(dark)),
++					accent: () => given.themeAccent(),
++					setAccent: (color) => given.themeSetAccent(color),
++					resetAccent: () => given.themeResetAccent(),
+ 					color: (name) => given.themeColor(String(name)),
+ 					setColors: (colors) => given.themeSetColors(colors),
+ 					onChange: (callback) => given.themeOnChange(callback),
+@@ -1606,6 +1610,7 @@
+ 				}),
+ 				player: Object.freeze({
+ 					current: () => given.playerCurrent(),
++					cover: () => given.playerCover(),
+ 					play: () => given.playerControl('play'),
+ 					pause: () => given.playerControl('pause'),
+ 					toggle: () => given.playerControl('toggle'),
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
+index 410d8a2e99..1ab22cc466 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ActionBar/Theme.java
+@@ -5890,6 +5890,37 @@ public class Theme {
+         return hsv[1] > .02f ? adaptHue(baseColor, bubbleColor) : baseColor;
+     }
+ 
++    private static volatile int teleScriptAccentColor;
++
++    public static void tele_setScriptAccentColor(int color) {
++        teleScriptAccentColor = color;
++    }
++
++    public static int tele_getScriptAccentColor() {
++        return teleScriptAccentColor;
++    }
++
++    private static ThemeAccent tele_effectiveAccent(ThemeInfo theme) {
++        if (theme == null) {
++            return null;
++        }
++        ThemeAccent base = theme.getAccent(false);
++        int override = teleScriptAccentColor;
++        if (override == 0 || tele.helpers.MaterialTheme.isMaterial(theme) || theme.accentBaseColor == 0) {
++            return base;
++        }
++        ThemeAccent temp = base != null ? new ThemeAccent(base) : new ThemeAccent();
++        temp.parentTheme = theme;
++        temp.accentColor = override;
++        temp.accentColor2 = 0;
++        temp.myMessagesAccentColor = 0;
++        temp.myMessagesGradientAccentColor1 = 0;
++        temp.myMessagesGradientAccentColor2 = 0;
++        temp.myMessagesGradientAccentColor3 = 0;
++        temp.isDefault = false;
++        return temp;
++    }
++
+     public static void tele_reloadThemeColors() {
+         if (currentTheme == null) {
+             return;
+@@ -5913,7 +5944,7 @@ public class Theme {
+         // SparseIntArray is never mutated while it is being read (a concurrent put corrupts its key order)
+         final SparseIntArray colors = currentColorsNoAccent.clone();
+         boolean gradientIcons = true;
+-        ThemeAccent accent = currentTheme.getAccent(false);
++        ThemeAccent accent = tele_effectiveAccent(currentTheme);
+         if (accent != null) {
+             gradientIcons = accent.fillAccentColors(currentColorsNoAccent, colors);
+         }
+@@ -5952,7 +5983,8 @@ public class Theme {
+     }
+ 
+     public static int changeColorAccent(ThemeInfo themeInfo, int accent, int color) {
+-        if (accent == 0 || themeInfo.accentBaseColor == 0 || accent == themeInfo.accentBaseColor || themeInfo.firstAccentIsDefault && themeInfo.currentAccentId == DEFALT_THEME_ACCENT_ID) {
++        boolean scriptOverride = teleScriptAccentColor != 0 && themeInfo == currentTheme && !tele.helpers.MaterialTheme.isMaterial(themeInfo);
++        if (accent == 0 || themeInfo.accentBaseColor == 0 || accent == themeInfo.accentBaseColor || (!scriptOverride && themeInfo.firstAccentIsDefault && themeInfo.currentAccentId == DEFALT_THEME_ACCENT_ID)) {
+             return color;
+         }
+         float[] hsvTemp3 = getTempHsv(3);
+@@ -6009,7 +6041,7 @@ public class Theme {
+     }
+ 
+     public static int changeColorAccent(int color) {
+-        ThemeAccent accent = currentTheme.getAccent(false);
++        ThemeAccent accent = tele_effectiveAccent(currentTheme);
+         return changeColorAccent(currentTheme, accent != null ? accent.accentColor : 0, color);
+     }
+ 
+@@ -6099,6 +6131,9 @@ public class Theme {
+     }
+ 
+     public static void saveThemeAccents(ThemeInfo theme, boolean save, boolean remove, boolean indexOnly, boolean upload, boolean migration) {
++        if (save && !migration) {
++            tele.helpers.MaterialTheme.clearScriptAccents();
++        }
+         if (save) {
+             SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
+             SharedPreferences.Editor editor = preferences.edit();
+@@ -8744,7 +8779,7 @@ public class Theme {
+         int index = currentColorsNoAccent.indexOfKey(key);
+         if (index >= 0) {
+             int color = currentColorsNoAccent.valueAt(index);
+-            ThemeAccent accent = currentTheme.getAccent(false);
++            ThemeAccent accent = tele_effectiveAccent(currentTheme);
+             if (accent == null) {
+                 return 0;
+             }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+index 95f266c676..9cb74ab859 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -16376,13 +16376,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+ 
+     @Override
+     public ArrayList<ThemeDescription> getThemeDescriptions() {
+-        if (resourcesProvider != null) {
+-            return null;
+-        }
+         ThemeDescription.ThemeDescriptionDelegate themeDelegate = this::themeDelegateThemeColors;
+         ArrayList<ThemeDescription> arrayList = new ArrayList<>();
+         if (sharedMediaLayout != null) {
+-            arrayList.addAll(sharedMediaLayout.getThemeDescriptions());
++            ArrayList<ThemeDescription> mediaDescriptions = sharedMediaLayout.getThemeDescriptions();
++            if (mediaDescriptions != null) {
++                arrayList.addAll(mediaDescriptions);
++            }
+         }
+ 
+ //        arrayList.add(new ThemeDescription(actionBar, ThemeDescription.FLAG_AB_SUBMENUBACKGROUND, null, null, null, null, Theme.key_actionBarDefaultSubmenuBackground));
+@@ -16433,6 +16433,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             arrayList.add(new ThemeDescription(nameTextView, 0, null, null, new Drawable[] { verifiedDrawable }, null, Theme.key_profile_verifiedBackground));
+         }
+ 
++        if (resourcesProvider != null) {
++            for (int i = 0, n = arrayList.size(); i < n; i++) {
++                ThemeDescription d = arrayList.get(i);
++                if (d != null && d.resourcesProvider == null) {
++                    d.resourcesProvider = resourcesProvider;
++                }
++            }
++        }
++
+         return arrayList;
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ViewPagerActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ViewPagerActivity.java
+index c81a913249..ac808bcb83 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ViewPagerActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ViewPagerActivity.java
+@@ -307,7 +307,10 @@ public abstract class ViewPagerActivity extends BaseFragment {
+         for (int a = 0, N = fragmentsArr.size(); a < N; a++) {
+             final FragmentState state = fragmentsArr.valueAt(a);
+             if (state != null && state.fragment.fragmentView != null) {
+-                arrayList.addAll(state.fragment.getThemeDescriptions());
++                ArrayList<ThemeDescription> list = state.fragment.getThemeDescriptions();
++                if (list != null) {
++                    arrayList.addAll(list);
++                }
+             }
+         }
+ 
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt b/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
+index bca188d289..e839043416 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/MaterialPalette.kt
+@@ -41,11 +41,40 @@ object MaterialPalette {
+     private val SUCCESS = TonalPalette.fromHueAndChroma(150.0, 48.0)
+ 
+     private val lock = Any()
++    @Volatile
++    private var overrideSeed: Int? = null
+     private var cachedSystem = false
+     private var cachedSeed = 0
+     private var cachedDark = false
+     private var cached: Palette? = null
+ 
++    @JvmStatic
++    fun setOverrideSeed(seed: Int?) {
++        val normalized = seed?.let { it or 0xFF000000.toInt() }
++        synchronized(lock) {
++            overrideSeed = normalized
++            cached = null
++        }
++    }
++
++    @JvmStatic
++    fun overrideSeed(): Int? = overrideSeed
++
++    @JvmStatic
++    fun effectiveSeed(): Int? {
++        overrideSeed?.let { return it }
++        val source = TeleConfig.MATERIAL_SOURCE.value
++        val system = source != "custom" && source != "photo"
++        return if (system) {
++            systemColor("a1_500")?.let { it or 0xFF000000.toInt() }
++        } else {
++            TeleConfig.MATERIAL_SEED.value.let { if (it == 0) DEFAULT_SEED else it }
++        }
++    }
++
++    @JvmStatic
++    fun seedOfBitmap(bitmap: Bitmap): Int? = seedOf(bitmap)
++
+     // API 31 framework colors, resolved only after the call-site version check.
+     private val systemTones by lazy {
+         mapOf(
+@@ -129,9 +158,10 @@ object MaterialPalette {
+         val base = (if (at >= 0) raw.substring(0, at) else raw).lowercase()
+         if (base.isEmpty()) return null
+         val alpha = if (at >= 0) parseAlpha(raw.substring(at + 1)) ?: return null else null
++        val customOverride = overrideSeed
+         val source = TeleConfig.MATERIAL_SOURCE.value
+-        val system = source != "custom" && source != "photo"
+-        val palette = palette(system, dark) ?: return null
++        val system = customOverride == null && source != "custom" && source != "photo"
++        val palette = palette(system, dark, customOverride) ?: return null
+         val color = rawTone(base, system, palette) ?: semantic(base, palette) ?: return null
+         val resolved = if (dark && amoled) amoled(base, color) else color
+         return if (alpha == null) resolved else (resolved and 0x00FFFFFF) or (alpha shl 24)
+@@ -169,8 +199,8 @@ object MaterialPalette {
+         return (percent * 255 + 50) / 100
+     }
+ 
+-    private fun palette(system: Boolean, dark: Boolean): Palette? {
+-        val seed = if (system) {
++    private fun palette(system: Boolean, dark: Boolean, customOverride: Int? = null): Palette? {
++        val seed = customOverride ?: if (system) {
+             systemSignature() ?: return null
+         } else {
+             TeleConfig.MATERIAL_SEED.value.let { if (it == 0) DEFAULT_SEED else it }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MaterialTheme.kt b/TMessagesProj/src/main/java/tele/helpers/MaterialTheme.kt
+index d82d59fcb0..e7a6d5642d 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/MaterialTheme.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/MaterialTheme.kt
+@@ -10,8 +10,11 @@ import org.telegram.messenger.MessagesController
+ import org.telegram.messenger.NotificationCenter
+ import org.telegram.messenger.Utilities
+ import org.telegram.tgnet.TLRPC
++import org.telegram.ui.ActionBar.BaseFragment
+ import org.telegram.ui.ActionBar.EmojiThemes
++import org.telegram.ui.ActionBar.INavigationLayout
+ import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.ActionBar.ThemeDescription
+ import org.telegram.ui.ActionBar.theme.ThemeKey
+ import org.telegram.ui.Components.ChatThemeBottomSheet
+ import org.telegram.ui.LaunchActivity
+@@ -43,6 +46,9 @@ object MaterialTheme {
+     private var wallpaperPending = false
+     // dark picked by hand (auto-night off) lives in the day slot; the stock startup reads that slot
+     private var manualDark = false
++    // temporary per-script accent overrides; never persisted to TeleConfig
++    private val accentLock = Any()
++    private val scriptAccents = LinkedHashMap<String, Int>()
+ 
+     @JvmStatic
+     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 31
+@@ -67,6 +73,142 @@ object MaterialTheme {
+     @JvmStatic
+     fun seedLabel(): String = String.format(java.util.Locale.US, "#%06X", TeleConfig.MATERIAL_SEED.value and 0xFFFFFF)
+ 
++    @JvmStatic
++    fun supportsScriptAccent(): Boolean {
++        val active = Theme.getActiveTheme() ?: return false
++        if (isMaterial(active)) return isSupported()
++        return active.accentBaseColor != 0
++    }
++
++    @JvmStatic
++    fun accentHex(): String? {
++        val override = synchronized(accentLock) { scriptAccents.values.lastOrNull() }
++        if (override != null) {
++            return String.format(java.util.Locale.US, "#%06x", override and 0xFFFFFF)
++        }
++        val active = Theme.getActiveTheme() ?: return null
++        if (isMaterial(active)) {
++            if (!isEnabled()) return null
++            val seed = MaterialPalette.effectiveSeed() ?: return null
++            return String.format(java.util.Locale.US, "#%06x", seed and 0xFFFFFF)
++        }
++        val color = active.getAccent(false)?.accentColor?.takeIf { it != 0 }
++            ?: active.accentBaseColor.takeIf { it != 0 }
++            ?: return null
++        return String.format(java.util.Locale.US, "#%06x", color and 0xFFFFFF)
++    }
++
++    @JvmStatic
++    fun setScriptAccent(owner: String, seed: Int) {
++        val opaque = seed or 0xFF000000.toInt()
++        val changed = synchronized(accentLock) {
++            val prev = scriptAccents.values.lastOrNull()
++            scriptAccents.remove(owner)
++            scriptAccents[owner] = opaque
++            if (prev == opaque) {
++                false
++            } else {
++                MaterialPalette.setOverrideSeed(opaque)
++                Theme.tele_setScriptAccentColor(opaque)
++                true
++            }
++        }
++        if (changed) {
++            AndroidUtilities.runOnUIThread { applyScriptAccentInPlace() }
++        }
++    }
++
++    @JvmStatic
++    fun resetScriptAccent(owner: String): Boolean {
++        val changed = synchronized(accentLock) {
++            if (scriptAccents.remove(owner) == null) return@synchronized false
++            val next = scriptAccents.values.lastOrNull()
++            MaterialPalette.setOverrideSeed(next)
++            Theme.tele_setScriptAccentColor(next ?: 0)
++            true
++        }
++        if (changed) {
++            AndroidUtilities.runOnUIThread { applyScriptAccentInPlace() }
++        }
++        return changed
++    }
++
++    @JvmStatic
++    fun clearScriptAccents() {
++        synchronized(accentLock) {
++            scriptAccents.clear()
++            MaterialPalette.setOverrideSeed(null)
++            Theme.tele_setScriptAccentColor(0)
++        }
++    }
++
++    private fun applyScriptAccentInPlace() {
++        val active = Theme.getActiveTheme()
++        var reloaded = false
++        val reload = Runnable {
++            reloaded = true
++            tele.ui.TeleProfilePhoto.invalidateCaches()
++            if (isMaterial(active)) {
++                refreshPreviews()
++                Theme.tele_reloadThemeColors()
++                appliedPalette = fingerprint()
++            } else {
++                Theme.refreshThemeColors(true, true)
++            }
++            notifyThemeList()
++        }
++        val activity = LaunchActivity.instance
++        val layout = activity?.actionBarLayout
++        if (layout != null && !layout.isTransitionAnimationInProgress() && layout.lastFragment != null) {
++            val settings = INavigationLayout.ThemeAnimationSettings(null, -1, false, true)
++            settings.applyTheme = false
++            settings.onlyTopFragment = true
++            settings.afterStartDescriptionsAddedRunnable = reload
++            settings.afterAnimationRunnable = Runnable {
++                recolorLayoutFragments(layout, skipTop = true)
++                activity.rightActionBarLayout?.let { recolorLayoutFragments(it, skipTop = false) }
++            }
++            layout.animateThemedValues(settings, null)
++            if (!reloaded) {
++                reload.run()
++                recolorLayoutFragments(layout, skipTop = false)
++                activity.rightActionBarLayout?.let { recolorLayoutFragments(it, skipTop = false) }
++            }
++        } else {
++            reload.run()
++            layout?.let { recolorLayoutFragments(it, skipTop = false) }
++            activity?.rightActionBarLayout?.let { recolorLayoutFragments(it, skipTop = false) }
++        }
++    }
++
++    private fun recolorLayoutFragments(layout: INavigationLayout, skipTop: Boolean) {
++        val stack = layout.fragmentStack ?: return
++        val end = if (skipTop) stack.size - 1 else stack.size
++        for (i in 0 until end) {
++            val fragment = stack[i] ?: continue
++            if (fragment.fragmentView == null) continue
++            runCatching {
++                recolorDescriptions(fragment.themeDescriptions)
++                fragment.onThemeColorsChanged()
++            }
++        }
++    }
++
++    private fun recolorDescriptions(descriptions: ArrayList<ThemeDescription>?) {
++        if (descriptions == null) return
++        val delegates = ArrayList<ThemeDescription.ThemeDescriptionDelegate>()
++        for (desc in descriptions) {
++            val del = desc.setDelegateDisabled()
++            if (del != null && !delegates.contains(del)) delegates.add(del)
++            val color = Theme.getColor(desc.currentKey, desc.resourcesProvider)
++            desc.setColor(color, false, false)
++        }
++        for (del in delegates) {
++            del.didSetColor()
++            del.onAnimationProgress(1f)
++        }
++    }
++
+     @JvmStatic
+     fun register(themes: MutableList<Theme.ThemeInfo>, dict: MutableMap<String, Theme.ThemeInfo>) {
+         if (!isSupported() || registered || dict.containsKey(NAME_LIGHT)) return
+@@ -206,6 +348,7 @@ object MaterialTheme {
+     }
+ 
+     private fun abandonTo(selected: Theme.ThemeInfo, accentId: Int, nightSlot: Boolean) {
++        clearScriptAccents()
+         if (accentId >= 0) selected.setCurrentAccentId(accentId)
+         EmojiThemes.saveCustomTheme(selected, selected.currentAccentId)
+         val selectedNight = nightSlot || useNight()
+@@ -358,6 +501,7 @@ object MaterialTheme {
+             wallpaperPending = false
+             Theme.reloadWallpaper(false)
+         }
++        if (MaterialPalette.overrideSeed() != null) return
+         if (TeleConfig.MATERIAL_SOURCE.value != SOURCE_SYSTEM) return
+         if (!isMaterial(Theme.getActiveTheme())) return
+         val current = fingerprint() ?: return
+@@ -371,6 +515,7 @@ object MaterialTheme {
+ 
+     @JvmStatic
+     fun setSeed(seed: Int) {
++        clearScriptAccents()
+         TeleConfig.set(TeleConfig.MATERIAL_SEED, seed or 0xFF000000.toInt())
+         TeleConfig.set(TeleConfig.MATERIAL_SOURCE, SOURCE_CUSTOM)
+         onOptionsChanged()
+@@ -386,6 +531,7 @@ object MaterialTheme {
+             val seed = runCatching { MaterialPalette.photoSeed(context, uri) }.getOrNull()
+             AndroidUtilities.runOnUIThread {
+                 if (seed != null) {
++                    clearScriptAccents()
+                     TeleConfig.set(TeleConfig.MATERIAL_SEED, seed)
+                     TeleConfig.set(TeleConfig.MATERIAL_SOURCE, SOURCE_PHOTO)
+                     onOptionsChanged()
+@@ -413,6 +559,7 @@ object MaterialTheme {
+     }
+ 
+     private fun disable() {
++        clearScriptAccents()
+         val dayTheme = Theme.getCurrentTheme()
+         val nightTheme = Theme.getCurrentNightTheme()
+         val dayMaterial = isMaterial(dayTheme)
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptCompletions.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptCompletions.kt
+index 5a742b72eb..c19a53a551 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptCompletions.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptCompletions.kt
+@@ -40,6 +40,7 @@ object ScriptCompletions {
+         Item("uploadFile()", "uploadFile(bytes, name)", "upload file to Telegram", 1),
+         Item("sendFile()", "sendFile(peer, file, opts)", "send uploaded file", 1),
+         Item("storage", "storage.", "persistent per-script KV store"),
++        Item("app", "app.", "theme & media player"),
+         Item("ui", "ui.", "openChat, openSettings, current"),
+         Item("ai", "ai.", "registerProvider (translate/summarize/...)"),
+         Item("money", "money.", "wallet balance & onIncoming"),
+@@ -58,6 +59,31 @@ object ScriptCompletions {
+         Item("clear()", "clear()", "remove all stored keys")
+     )
+ 
++    private val TG_APP = listOf(
++        Item("theme", "theme.", "dark mode & temporary Material accent"),
++        Item("player", "player.", "media player state, cover & controls")
++    )
++
++    private val TG_APP_THEME = listOf(
++        Item("isDark()", "isDark()", "boolean · whether night theme is active"),
++        Item("setDark()", "setDark(true)", "switch day/night theme (needs app)", 1),
++        Item("accent()", "accent()", "string | null · current Material accent #rrggbb"),
++        Item("setAccent()", "setAccent('#7b61ff')", "temporarily override Material accent (needs app)", 2),
++        Item("resetAccent()", "resetAccent()", "restore user Material accent (needs app)")
++    )
++
++    private val TG_APP_PLAYER = listOf(
++        Item("current()", "current()", "PlayerTrack | null · currently playing track"),
++        Item("cover()", "cover()", "PlayerCover | null · artwork bytes & extracted accent"),
++        Item("play()", "play()", "resume playback"),
++        Item("pause()", "pause()", "pause playback"),
++        Item("toggle()", "toggle()", "toggle play/pause"),
++        Item("stop()", "stop()", "stop playback"),
++        Item("next()", "next()", "skip to next track"),
++        Item("previous()", "previous()", "skip to previous track"),
++        Item("onChange()", "onChange((track) => {\n  \n})", "listen to track & playback changes", 2)
++    )
++
+     private val TG_UI = listOf(
+         Item("openChat()", "openChat(peer, { message: , topic:  })", "open a chat/message/topic", 1),
+         Item("openSettings()", "openSettings('')", "open settings section", 2),
+@@ -157,6 +183,7 @@ object ScriptCompletions {
+     )
+ 
+     private val GRANTS = listOf(
++        Item("app", "app", "control theme, player & open chats"),
+         Item("messages.read", "messages.read", "read messages & history"),
+         Item("messages.send", "messages.send", "send & intercept messages"),
+         Item("messages.edit", "messages.edit", "edit messages"),
+@@ -263,6 +290,9 @@ object ScriptCompletions {
+             val replaceStart = pos - prefix.length
+             val pool = when (chain) {
+                 "tg" -> TG_MEMBERS
++                "tg.app" -> TG_APP
++                "tg.app.theme" -> TG_APP_THEME
++                "tg.app.player" -> TG_APP_PLAYER
+                 "tg.storage" -> TG_STORAGE
+                 "tg.ui" -> TG_UI
+                 "tg.ai" -> TG_AI
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptPlayer.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptPlayer.kt
+index 263a6b7019..d1c93e4696 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptPlayer.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptPlayer.kt
+@@ -1,16 +1,29 @@
+ package tele.scripting
+ 
+-import org.json.JSONArray
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.util.Base64
+ import org.json.JSONObject
+ import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.FileLoader
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.ImageLoader
++import org.telegram.messenger.ImageLocation
+ import org.telegram.messenger.MediaController
+-import org.telegram.messenger.MessageObject
+-import org.telegram.messenger.NotificationCenter
++import org.telegram.tgnet.TLRPC
++import tele.helpers.MaterialPalette
++import java.io.ByteArrayOutputStream
++import java.util.Locale
+ import java.util.concurrent.CopyOnWriteArrayList
++import kotlin.math.max
++import kotlin.math.roundToInt
+ 
+ /** The app player as the scripts see it: a snapshot of what plays, the controls and the changes. */
+ object ScriptPlayer {
+ 
++    private const val MAX_COVER_DIMENSION = 128
++    private const val COVER_JPEG_QUALITY = 85
++
+     private val listeners = CopyOnWriteArrayList<Pair<ScriptRuntime, Int>>()
+     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+     private var polling = false
+@@ -40,7 +53,7 @@ object ScriptPlayer {
+     fun current(account: Int): JSONObject? {
+         val controller = MediaController.getInstance()
+         val message = controller.getPlayingMessageObject() ?: return null
+-        if (message.currentAccount != account) return null
++        if (account != ScriptStore.APP_ACCOUNT && message.currentAccount != account) return null
+         val document = message.getDocument()
+         val seconds = message.getDuration()
+         val playing = controller.isPlayingMessage(message)
+@@ -61,13 +74,87 @@ object ScriptPlayer {
+             .put("documentId", JSONObject().put("\$b", (document?.id ?: 0L).toString()))
+     }
+ 
++    @JvmStatic
++    fun cover(account: Int): JSONObject? {
++        val controller = MediaController.getInstance()
++        val message = controller.getPlayingMessageObject() ?: return null
++        if (account != ScriptStore.APP_ACCOUNT && message.currentAccount != account) return null
++
++        var owned = false
++        var source: Bitmap? = controller.audioInfo?.let { it.smallCover ?: it.cover }?.takeIf { !it.isRecycled }
++        val doc = message.document
++        if (source == null && doc != null) {
++            val thumb = FileLoader.getClosestPhotoSizeWithSize(doc.thumbs, MAX_COVER_DIMENSION)
++                ?.takeIf { it is TLRPC.TL_photoSize || it is TLRPC.TL_photoSizeProgressive }
++            if (thumb != null) {
++                val loader = FileLoader.getInstance(message.currentAccount)
++                val path = loader.getPathToAttach(thumb, true)
++                if (path != null && path.exists() && path.length() > 0L) {
++                    source = runCatching { BitmapFactory.decodeFile(path.absolutePath) }.getOrNull()
++                    if (source != null) owned = true
++                } else {
++                    // kick off lightweight thumbnail fetch (~10 KB) instead of waiting for the full audio file
++                    loader.loadFile(ImageLocation.getForDocument(thumb, doc), message, "jpg", FileLoader.PRIORITY_NORMAL, 1)
++                }
++            }
++        }
++        if (source == null) {
++            val artworkUrl = message.getArtworkUrl(true)
++            if (!artworkUrl.isNullOrEmpty()) {
++                val httpFile = ImageLoader.getHttpFilePath(artworkUrl, "jpg")
++                if (httpFile != null && httpFile.exists() && httpFile.length() > 0L) {
++                    source = runCatching { BitmapFactory.decodeFile(httpFile.absolutePath) }.getOrNull()
++                    if (source != null) owned = true
++                }
++            }
++        }
++        if (source == null && doc?.thumbs != null) {
++            val stripped = doc.thumbs.firstOrNull { it is TLRPC.TL_photoStrippedSize } as? TLRPC.TL_photoStrippedSize
++            if (stripped?.bytes != null && stripped.bytes.isNotEmpty()) {
++                source = runCatching { ImageLoader.getStrippedPhotoBitmap(stripped.bytes, "b") }.getOrNull()
++                if (source != null) owned = true
++            }
++        }
++        val bitmap = source ?: return null
++        var scaled: Bitmap? = null
++        return try {
++            val w = bitmap.width
++            val h = bitmap.height
++            if (w <= 0 || h <= 0) return null
++            val target = if (max(w, h) > MAX_COVER_DIMENSION) {
++                val ratio = MAX_COVER_DIMENSION.toFloat() / max(w, h).toFloat()
++                val tw = (w * ratio).roundToInt().coerceAtLeast(1)
++                val th = (h * ratio).roundToInt().coerceAtLeast(1)
++                Bitmap.createScaledBitmap(bitmap, tw, th, true).also { scaled = it }
++            } else {
++                bitmap
++            }
++            val seed = MaterialPalette.seedOfBitmap(target)
++            val accent = seed?.let { String.format(Locale.US, "#%06x", it and 0xFFFFFF) }
++            val out = ByteArrayOutputStream()
++            if (!target.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, out)) return null
++            JSONObject()
++                .put("base64", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
++                .put("mimeType", "image/jpeg")
++                .put("width", target.width)
++                .put("height", target.height)
++                .put("accent", accent ?: JSONObject.NULL)
++        } catch (e: Throwable) {
++            FileLog.e(e)
++            null
++        } finally {
++            scaled?.takeIf { it !== bitmap && !it.isRecycled }?.recycle()
++            if (owned && !bitmap.isRecycled) bitmap.recycle()
++        }
++    }
++
+     @JvmStatic
+     fun control(runtime: ScriptRuntime, action: String): Boolean {
+         AndroidUtilities.runOnUIThread {
+             if (!runtime.isRunning()) return@runOnUIThread
+             val controller = MediaController.getInstance()
+             val message = controller.getPlayingMessageObject() ?: return@runOnUIThread
+-            if (message.currentAccount != runtime.account) return@runOnUIThread
++            if (runtime.account != ScriptStore.APP_ACCOUNT && message.currentAccount != runtime.account) return@runOnUIThread
+             when (action) {
+                 "play" -> if (!controller.isPlayingMessage(message)) controller.playMessage(message)
+                 "pause" -> if (controller.isPlayingMessage(message)) controller.pauseMessage(message)
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
+index d25e182c6e..5c8facb6a6 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
+@@ -387,11 +387,27 @@ class ScriptRuntime(
+                     true
+                 }
+                 "theme.set" -> {
+-                    if (!allows("app")) throw ScriptException("not-granted", "changing the theme needs app")
++                    if (!allows("app")) throw ScriptException("not-granted", "changing the theme needs app", JSONObject().put("grant", "app"))
+                     tele.helpers.TeleThemeMode.setDark(args?.trim() == "true" || value?.optBoolean("dark") == true)
+                     true
+                 }
+                 "theme.get" -> tele.helpers.TeleThemeMode.isDark()
++                "theme.accent" -> tele.helpers.MaterialTheme.accentHex()
++                "theme.setAccent" -> {
++                    if (!allows("app")) throw ScriptException("not-granted", "changing the theme accent needs app", JSONObject().put("grant", "app"))
++                    if (!tele.helpers.MaterialTheme.supportsScriptAccent()) {
++                        throw ScriptException("unsupported", "the active theme does not support accent colors")
++                    }
++                    val color = parseAccentColor(value?.opt("color"))
++                        ?: throw ScriptException("bad-argument", "expected a hex color like #7b61ff")
++                    tele.helpers.MaterialTheme.setScriptAccent(displayOwner, color)
++                    true
++                }
++                "theme.resetAccent" -> {
++                    if (!allows("app")) throw ScriptException("not-granted", "resetting the theme accent needs app", JSONObject().put("grant", "app"))
++                    tele.helpers.MaterialTheme.resetScriptAccent(displayOwner)
++                    true
++                }
+                 "schedule.add" -> {
+                     val argsValue = value ?: throw ScriptException("bad-argument", "tg.schedule needs options")
+                     val id = argsValue.optInt("id")
+@@ -432,6 +448,10 @@ class ScriptRuntime(
+                     if (!allows("app")) throw ScriptException("not-granted", "tg.app.player needs the grant 'app'", JSONObject().put("grant", "app"))
+                     ScriptPlayer.current(account)
+                 }
++                "player.cover" -> {
++                    if (!allows("app")) throw ScriptException("not-granted", "tg.app.player needs the grant 'app'", JSONObject().put("grant", "app"))
++                    ScriptPlayer.cover(account)
++                }
+                 "player.control" -> {
+                     if (!allows("app")) throw ScriptException("not-granted", "tg.app.player needs the grant 'app'", JSONObject().put("grant", "app"))
+                     ScriptPlayer.control(this, scalar.orEmpty())
+@@ -748,6 +768,32 @@ class ScriptRuntime(
+         return runCatching { JSONObject("{\"v\":$text}").optString("v") }.getOrDefault(text)
+     }
+ 
++    private fun parseAccentColor(raw: Any?): Int? {
++        if (raw == null || raw == JSONObject.NULL) return null
++        if (raw is Number) {
++            val d = raw.toDouble()
++            if (!d.isFinite() || d % 1.0 != 0.0) return null
++            val l = d.toLong()
++            if (l < Int.MIN_VALUE.toLong() || l > 0xFFFFFFFFL) return null
++            return (l and 0xFFFFFFL).toInt() or 0xFF000000.toInt()
++        }
++        if (raw !is String) return null
++        val hex = raw.trim().removePrefix("#")
++        val expanded = when (hex.length) {
++            3 -> buildString(6) {
++                for (c in hex) {
++                    append(c)
++                    append(c)
++                }
++            }
++            6 -> hex
++            8 -> hex.substring(2)
++            else -> return null
++        }
++        val rgb = expanded.toIntOrNull(16) ?: return null
++        return rgb or 0xFF000000.toInt()
++    }
++
+     private fun scalarOf(args: String?): String? {
+         if (args == null) return null
+         return runCatching {
+@@ -1024,6 +1070,7 @@ class ScriptRuntime(
+         ScriptMessageActions.unregister(this)
+         ScriptCalls.unregister(this)
+         ScriptPlayer.unregister(this)
++        tele.helpers.MaterialTheme.resetScriptAccent(displayOwner)
+         ScriptMenu.clear(this)
+         ScriptDisplay.clearScript(account, displayOwner)
+         listeners.clear()
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptTypes.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptTypes.kt
+index c32589af51..bdfb06402d 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptTypes.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptTypes.kt
+@@ -68,6 +68,26 @@ declare interface MoneyTransfer {
+   readonly comment: string | null;
+ }
+ 
++declare interface PlayerTrack {
++  readonly type: 'song' | 'voice' | 'video';
++  readonly title: string;
++  readonly performer: string;
++  readonly duration: number;
++  readonly position: number;
++  readonly playing: boolean;
++  readonly chatId: bigint;
++  readonly messageId: number;
++  readonly documentId: bigint;
++}
++
++declare interface PlayerCover {
++  readonly bytes: Uint8Array;
++  readonly mimeType: string;
++  readonly width: number;
++  readonly height: number;
++  readonly accent: string | null;
++}
++
+ declare interface Tele {
+   readonly selfId: bigint;
+   readonly scriptName: string;
+@@ -104,6 +124,26 @@ declare interface Tele {
+     openSettings(section?: SettingsSection): void;
+     current(): { chatId: bigint | null; topicId: number | null; sublistPeerId: bigint | null; windowActive: boolean };
+   };
++  readonly app: {
++    readonly theme: {
++      isDark(): boolean;
++      setDark(dark: boolean): void;
++      accent(): string | null;
++      setAccent(color: string | number): void;
++      resetAccent(): void;
++    };
++    readonly player: {
++      current(): PlayerTrack | null;
++      cover(): PlayerCover | null;
++      play(): boolean;
++      pause(): boolean;
++      toggle(): boolean;
++      stop(): boolean;
++      next(): boolean;
++      previous(): boolean;
++      onChange(callback: (track: PlayerTrack | null) => void): () => void;
++    };
++  };
+   call(request: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<Record<string, unknown> | null>;
+   randomId(): bigint;
+   log(...args: unknown[]): void;
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleBaseFragment.kt b/TMessagesProj/src/main/java/tele/ui/TeleBaseFragment.kt
+index e1ca7baea9..3d5e8fca3c 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleBaseFragment.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleBaseFragment.kt
+@@ -96,6 +96,11 @@ open class TeleBaseFragment : BaseFragment() {
+         glassEngine.invalidate()
+     }
+ 
++    override fun onThemeColorsChanged() {
++        super.onThemeColorsChanged()
++        refreshGlass()
++    }
++
+     /** The pin bands of a screen change the list's start, e.g. a search band under the header. */
+     protected fun setGlassListPadding(extraTop: Int, extraBottom: Int) {
+         listExtraTop = extraTop
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleProfilePhoto.kt b/TMessagesProj/src/main/java/tele/ui/TeleProfilePhoto.kt
+index 13acd7c4b1..4a2efc5468 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleProfilePhoto.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleProfilePhoto.kt
+@@ -288,6 +288,13 @@ class TeleProfilePhoto private constructor(
+         @JvmStatic
+         fun create(fragment: ProfileActivity, account: Int): TeleProfilePhoto = TeleProfilePhoto(fragment, account)
+ 
++        @JvmStatic
++        fun invalidateCaches() {
++            for (photo in ArrayList(live)) {
++                if (!photo.destroyed) photo.theme?.reset()
++            }
++        }
++
+         @JvmStatic
+         fun onConfigChanged() {
+             if (!TeleConfig.PROFILE_PHOTO_BACKGROUND.value) cache.evictAll()
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleScriptsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleScriptsActivity.kt
+index d09db8c15a..e0e9cb8cda 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleScriptsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleScriptsActivity.kt
+@@ -248,8 +248,7 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+                             subtitle = subtitle,
+                             subtitleColor = subtitleColor,
+                             checked = enabled,
+-                            divider = index < filtered.lastIndex,
+-                            onToggle = { toggle(script) }
++                            divider = index < filtered.lastIndex
+                         )
+                     }
+                 }
+@@ -274,7 +273,12 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+             else -> {
+                 if (item.id < ID_SCRIPT) return
+                 val script = shownScripts.getOrNull(item.id - ID_SCRIPT) ?: return
+-                showScriptDetail(script)
++                val cell = (item.view as? ScriptRowCell) ?: ((view as? ViewGroup)?.getChildAt(0) as? ScriptRowCell)
++                if (cell != null && cell.isSwitchTouch(x)) {
++                    toggle(script)
++                } else {
++                    showScriptDetail(script)
++                }
+             }
+         }
+     }
+@@ -861,6 +865,14 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+         recycler?.adapter?.update(true)
+     }
+ 
++    override fun onThemeColorsChanged() {
++        super.onThemeColorsChanged()
++        val bg = Theme.getColor(Theme.key_windowBackgroundGray)
++        fragmentView?.setBackgroundColor(bg)
++        recycler?.setBackgroundColor(bg)
++        recycler?.adapter?.update(false)
++    }
++
+     /** Script avatar: image file if provided, else colored monogram/emoji matching tele desktop & AvatarShape. */
+     private class ScriptAvatarView(context: Context) : View(context) {
+         private var bitmap: Bitmap? = null
+@@ -955,6 +967,9 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+                 Theme.key_windowBackgroundWhite
+             )
+         }
++        private val switchHit = FrameLayout(context).apply {
++            addView(switchView, LayoutHelper.createFrame(37, 20, Gravity.CENTER))
++        }
+         private val dividerPaint = Paint().apply {
+             color = Theme.getColor(Theme.key_divider)
+             strokeWidth = 1f
+@@ -978,17 +993,16 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+                 textCol,
+                 LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT.toFloat(), Gravity.CENTER_VERTICAL, 72f, 10f, 68f, 10f)
+             )
+-            val switchHit = FrameLayout(context).apply {
+-                addView(switchView, LayoutHelper.createFrame(37, 20, Gravity.CENTER))
+-            }
+             addView(
+                 switchHit,
+-                LayoutHelper.createFrame(56, LayoutHelper.MATCH_PARENT.toFloat(), Gravity.END or Gravity.CENTER_VERTICAL, 0f, 0f, 6f, 0f)
++                LayoutHelper.createFrame(64, LayoutHelper.MATCH_PARENT.toFloat(), Gravity.END or Gravity.CENTER_VERTICAL, 0f, 0f, 0f, 0f)
+             )
+-            switchHit.setOnClickListener { onToggleCallback?.invoke() }
+         }
+ 
+-        private var onToggleCallback: (() -> Unit)? = null
++        fun isSwitchTouch(x: Float): Boolean {
++            if (switchHit.width <= 0) return false
++            return x >= switchHit.left && x <= switchHit.right
++        }
+ 
+         fun bind(
+             script: ScriptFile,
+@@ -996,8 +1010,7 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+             subtitle: String,
+             subtitleColor: Int,
+             checked: Boolean,
+-            divider: Boolean,
+-            onToggle: () -> Unit
++            divider: Boolean
+         ) {
+             avatar.setScript(script)
+             titleView.text = Emoji.replaceEmoji(title, titleView.paint.fontMetricsInt, false)
+@@ -1005,7 +1018,6 @@ class TeleScriptsActivity @JvmOverloads constructor(private val installUrl: Stri
+             subtitleView.setTextColor(subtitleColor)
+             switchView.setChecked(checked, false)
+             needDivider = divider
+-            onToggleCallback = onToggle
+             invalidate()
+         }
+ 
