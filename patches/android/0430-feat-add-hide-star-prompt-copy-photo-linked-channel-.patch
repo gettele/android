@@ -1,0 +1,1070 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 13:26:07 +0300
+Subject: [PATCH] feat: add hide star prompt, copy photo, linked channel row
+ and post forward count
+
+---
+ .../telegram/ui/Cells/ChatMessageCell.java    |  91 ++++++++
+ .../telegram/ui/Cells/ProfileChannelCell.java |  89 ++++++--
+ .../Reactions/ReactionsLayoutInBubble.java    |   2 +-
+ .../java/org/telegram/ui/PhotoViewer.java     | 105 +++++++++
+ .../java/org/telegram/ui/ProfileActivity.java | 150 ++++++++++---
+ .../src/main/java/tele/TeleConfig.kt          |   8 +
+ .../main/java/tele/helpers/TeleCopyPhoto.kt   | 199 ++++++++++++++++++
+ .../src/main/java/tele/helpers/TeleTextRu.kt  |  11 +
+ .../src/main/java/tele/helpers/TeleTextUk.kt  |  11 +
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   8 +
+ 10 files changed, 625 insertions(+), 49 deletions(-)
+ create mode 100644 TMessagesProj/src/main/java/tele/helpers/TeleCopyPhoto.kt
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+index 2a2c6bdeea..8897be8307 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java
+@@ -1803,6 +1803,12 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+     private int viewsTextWidth;
+     private String currentViewsString;
+ 
++    StaticLayout forwardsLayout;
++    private int forwardsTextWidth;
++    private String currentForwardsString;
++    private Drawable teleForwardsIcon;
++    private int teleForwardsColor;
++
+     StaticLayout repliesLayout;
+     private int repliesTextWidth;
+     private String currentRepliesString;
+@@ -1857,6 +1863,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+     private int lastSendState;
+     private int lastDeleteDate;
+     private int lastViewsCount;
++    private int lastForwardsCount;
+     private int lastRepliesCount;
+     private float selectedBackgroundProgress;
+     private boolean lastTranslated;
+@@ -6369,6 +6376,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         if (lastViewsCount != currentMessageObject.messageOwner.views) {
+             return true;
+         }
++        if (tele.TeleConfig.SHOW_FORWARDS_COUNT.getValue() && lastForwardsCount != currentMessageObject.messageOwner.forwards) {
++            return true;
++        }
+         if (lastRepliesCount != getRepliesCount()) {
+             return true;
+         }
+@@ -7117,6 +7127,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             lastSendState = messageObject.messageOwner.send_state;
+             lastDeleteDate = messageObject.messageOwner.destroyTime;
+             lastViewsCount = messageObject.messageOwner.views;
++            lastForwardsCount = messageObject.messageOwner.forwards;
+             lastRepliesCount = getRepliesCount();
+             if (messageIdChanged) {
+                 isPressed = false;
+@@ -13243,6 +13254,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             } else {
+                 viewsLayout = null;
+             }
++            if (viewsLayout != null && currentForwardsString != null) {
++                forwardsLayout = new StaticLayout(currentForwardsString, Theme.chat_timePaint, forwardsTextWidth + dp(16), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
++            } else {
++                forwardsLayout = null;
++            }
+ 
+             if (currentRepliesString != null && !currentMessageObject.scheduled) {
+                 repliesLayout = new StaticLayout(currentRepliesString, Theme.chat_timePaint, repliesTextWidth + dp(16), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+@@ -16831,6 +16847,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             viewsTextWidth = (int) Math.ceil(Theme.chat_timePaint.measureText(currentViewsString));
+             float drawableWidth = Theme.chat_msgInViewsDrawable.getIntrinsicWidth() * (Theme.chat_timePaint.getTextSize() - dp(2)) / Theme.chat_msgInViewsDrawable.getIntrinsicHeight();
+             timeWidth += viewsTextWidth + drawableWidth + dp(10);
++            if (tele.TeleConfig.SHOW_FORWARDS_COUNT.getValue() && messageObject.messageOwner.forwards > 0) {
++                currentForwardsString = String.format("%s", LocaleController.formatShortNumber(messageObject.messageOwner.forwards, null));
++                forwardsTextWidth = (int) Math.ceil(Theme.chat_timePaint.measureText(currentForwardsString));
++                float forwardsDrawableWidth = Theme.chat_msgInViewsDrawable.getIntrinsicWidth() * Theme.chat_timePaint.getTextSize() / Theme.chat_msgInViewsDrawable.getIntrinsicHeight();
++                timeWidth += forwardsTextWidth + forwardsDrawableWidth + dp(10);
++            } else {
++                currentForwardsString = null;
++                forwardsTextWidth = 0;
++            }
++        } else {
++            currentForwardsString = null;
++            forwardsTextWidth = 0;
+         }
+         if (messageObject.type == MessageObject.TYPE_EXTENDED_MEDIA_PREVIEW) {
+             String str = formatString(R.string.PaymentCheckoutPay, LocaleController.getInstance().formatCurrencyString(messageObject.messageOwner.media.total_amount, messageObject.messageOwner.media.currency).toUpperCase(Locale.ROOT));
+@@ -23827,6 +23855,34 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+         return timeY;
+     }
+ 
++    private Drawable ensureTeleForwardsIcon() {
++        if (teleForwardsIcon == null) {
++            teleForwardsIcon = getContext().getResources().getDrawable(R.drawable.mini_forwarded).mutate();
++        }
++        return teleForwardsIcon;
++    }
++
++    private Drawable teleForwardsDrawable(boolean drawSelectionBackground) {
++        Drawable drawable = ensureTeleForwardsIcon();
++        int color;
++        if (shouldDrawTimeOnMedia()) {
++            if (currentMessageObject.shouldDrawWithoutBackground()) {
++                color = getThemedColor(isCompactMode() ? Theme.key_chat_compact_actionText : Theme.key_chat_serviceText);
++            } else {
++                color = getThemedColor(Theme.key_chat_mediaViews);
++            }
++        } else if (!currentMessageObject.isOutOwner()) {
++            color = getThemedColor(drawSelectionBackground ? Theme.key_chat_inViewsSelected : Theme.key_chat_inViews);
++        } else {
++            color = getThemedColor(drawSelectionBackground ? Theme.key_chat_outViewsSelected : Theme.key_chat_outViews);
++        }
++        if (teleForwardsColor != color) {
++            teleForwardsColor = color;
++            drawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
++        }
++        return drawable;
++    }
++
+     private void drawViewsAndRepliesLayout(Canvas canvas, float layoutHeight, float alpha, float timeYOffset, float timeX, float progress, boolean drawSelectionBackground) {
+         boolean useScale = progress != 1f;
+         float scale = 0.5f + 0.5f * progress;
+@@ -23983,6 +24039,41 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
+             }
+             transitionParams.lastTimeXViews = viewsX;
+         }
++        if (forwardsLayout != null) {
++            float forwardsX = (transitionParams.shouldAnimateTimeX ? this.timeX : timeX) + offsetX;
++            if (!(isRoundVideo && transitionParams.animateDrawBackground)) {
++                if (transitionParams.shouldAnimateTimeX && viewsLayout == null) {
++                    forwardsX = transitionParams.animateFromTimeXViews * (1f - transitionParams.animateChangeProgress) + forwardsX * transitionParams.animateChangeProgress;
++                }
++            }
++            if (currentMessagesGroup != null && currentMessagesGroup.transitionParams.backgroundChangeBounds) {
++                forwardsX += currentMessagesGroup.transitionParams.offsetRight;
++            }
++            if (transitionParams.animateBackgroundBoundsInner) {
++                forwardsX += animationOffsetX;
++            }
++            Drawable forwardsDrawable = teleForwardsDrawable(drawSelectionBackground);
++            float y = timeY;
++            float fw = setDrawableBounds(forwardsDrawable, forwardsX, y, Theme.chat_timePaint.getTextSize());
++            if (useScale) {
++                canvas.save();
++                float cx = forwardsX + (fw + dp(3) + forwardsTextWidth) / 2f;
++                canvas.scale(scale, scale, cx, forwardsDrawable.getBounds().centerY());
++            }
++            forwardsDrawable.setAlpha((int) (255 * alpha));
++            forwardsDrawable.draw(canvas);
++            forwardsDrawable.setAlpha(255);
++
++            canvas.save();
++            canvas.translate(forwardsX + fw + dp(3), y);
++            forwardsLayout.draw(canvas);
++            canvas.restore();
++            if (useScale) {
++                canvas.restore();
++            }
++
++            offsetX += forwardsTextWidth + fw + dp(10);
++        }
+         if (isPinned || transitionParams.animatePinned) {
+             float pinnedX = (transitionParams.shouldAnimateTimeX ? this.timeX : timeX) + offsetX;
+             boolean inAnimation = transitionParams.animatePinned && isPinned;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileChannelCell.java b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileChannelCell.java
+index 96ce9a4030..ffcb8baef8 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileChannelCell.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Cells/ProfileChannelCell.java
+@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
+ 
+ import org.telegram.SQLite.SQLiteCursor;
+ import org.telegram.messenger.AndroidUtilities;
++import org.telegram.messenger.ChatObject;
+ import org.telegram.messenger.DialogObject;
+ import org.telegram.messenger.FileLog;
+ import org.telegram.messenger.LocaleController;
+@@ -27,6 +28,7 @@ import org.telegram.messenger.SharedConfig;
+ import org.telegram.messenger.UserConfig;
+ import org.telegram.tgnet.ConnectionsManager;
+ import org.telegram.tgnet.NativeByteBuffer;
++import org.telegram.tgnet.TLMethod;
+ import org.telegram.tgnet.TLRPC;
+ import org.telegram.tlgen.*;
+ import org.telegram.ui.ActionBar.BaseFragment;
+@@ -201,6 +203,10 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+ 
+     private boolean set = false;
+     public void set(TLGen_Chat channel, ArrayList<MessageObject> messageObjects) {
++        set(channel, messageObjects, messageObjects == null || messageObjects.isEmpty());
++    }
++
++    public void set(TLGen_Chat channel, ArrayList<MessageObject> messageObjects, boolean isLoading) {
+         final boolean animated = set;
+         final boolean subscribersShown = channel == null || channel.participants_count > 0;
+         subscribersView.cancelAnimation();
+@@ -219,7 +225,9 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+             String shortNumber = ignoreShort ? String.valueOf(result[0] = channel.participants_count) : LocaleController.formatShortNumber(channel.participants_count, result);
+             subscribersView.setText(LocaleController.formatPluralString("Subscribers", result[0]).replace(String.format("%d", result[0]), shortNumber), true);
+ 
+-            if (loading = (messageObjects == null || messageObjects.isEmpty())) {
++            if (loading = isLoading) {
++                dialogCell.setDialog(-channel.id, null, 0, false, animated);
++            } else if (messageObjects == null || messageObjects.isEmpty()) {
+                 dialogCell.setDialog(-channel.id, null, 0, false, animated);
+             } else {
+                 final MessageObject lastMessage = messageObjects.get(messageObjects.size() - 1);
+@@ -253,12 +261,27 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+         }
+ 
+         private int searchId;
++        private int reqId;
+         public long channel_id;
+         public int message_id;
+ 
++        public void cancel() {
++            searchId++;
++            loading = false;
++            if (reqId != 0) {
++                ConnectionsManager.getInstance(currentAccount).cancelRequest(reqId, true);
++                reqId = 0;
++            }
++            callbacks.clear();
++        }
++
+         public void fetch(TLGen_UserFull userInfo) {
+             if (userInfo == null || (userInfo.flags2 & 64) == 0) {
+                 searchId++;
++                if (reqId != 0) {
++                    ConnectionsManager.getInstance(currentAccount).cancelRequest(reqId, true);
++                    reqId = 0;
++                }
+                 loaded = true;
+                 messageObjects.clear();
+                 done(false);
+@@ -270,6 +293,10 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+         public void fetch(long channel_id, int message_id) {
+             if (loaded || loading) {
+                 if (this.channel_id != channel_id || this.message_id != message_id) {
++                    if (reqId != 0) {
++                        ConnectionsManager.getInstance(currentAccount).cancelRequest(reqId, true);
++                        reqId = 0;
++                    }
+                     loaded = false;
+                     messageObjects.clear();
+                 } else {
+@@ -343,20 +370,40 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+                             messageObjects.add(new MessageObject(currentAccount, lastMessage, false, true));
+                         }
+ 
++                        final TLGen_Chat channel = MessagesController.getInstance(currentAccount).getChat(channel_id);
+                         if (!messageObjects.isEmpty()) {
+-                            done(false);
+-                            return;
++                            if (message_id > 0 || (channel != null && !ChatObject.isNotInChat(channel))) {
++                                done(false);
++                                return;
++                            }
++                            for (Runnable callback : new ArrayList<>(callbacks)) callback.run();
+                         }
+                     }
+ 
+-                    final TLMethod_channels_getMessages req = new TLMethod_channels_getMessages();
+-                    req.channel = MessagesController.getInstance(currentAccount).getInputChannel(channel_id);
+-                    for (int i = 10; i >= 0; --i) {
+-                        final int id = message_id - i;
+-                        if (id >= 0)
+-                            req.id.add(MessagesController.getInputMessage(id));
++                    final TLMethod<?> req;
++                    if (message_id <= 0) {
++                        final TLGen_Chat channel = MessagesController.getInstance(currentAccount).getChat(channel_id);
++                        if (channel == null || channel instanceof TLGen_Chat_chatEmpty || channel instanceof TLGen_Chat_chatForbidden || channel instanceof TLGen_Chat_channelForbidden || channel instanceof TLGen_Chat_communityForbidden) {
++                            done(messageObjects.isEmpty());
++                            return;
++                        }
++                        final TLMethod_messages_getHistory historyReq = new TLMethod_messages_getHistory();
++                        historyReq.peer = MessagesController.getInstance(currentAccount).getInputPeer(-channel_id);
++                        historyReq.limit = 10;
++                        req = historyReq;
++                    } else {
++                        final TLMethod_channels_getMessages messagesReq = new TLMethod_channels_getMessages();
++                        messagesReq.channel = MessagesController.getInstance(currentAccount).getInputChannel(channel_id);
++                        for (int i = 10; i >= 0; --i) {
++                            final int id = message_id - i;
++                            if (id >= 0)
++                                messagesReq.id.add(MessagesController.getInputMessage(id));
++                        }
++                        req = messagesReq;
+                     }
+-                    ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, err) -> AndroidUtilities.runOnUIThread(() -> {
++                    reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, err) -> AndroidUtilities.runOnUIThread(() -> {
++                        if (thisSearchId != searchId) return;
++                        reqId = 0;
+                         if (response instanceof TLGen_messages_Messages) {
+                             final TLGen_messages_Messages res = (TLGen_messages_Messages) response;
+                             MessagesController.getInstance(currentAccount).putUsers(res.users, false);
+@@ -364,15 +411,19 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+                             storage.putUsersAndChats(res.users, res.chats, true, true);
+                             storage.putMessages(res, -channel_id, MessagesController.LOAD_AROUND_MESSAGE, 0, false, 0, 0);
+ 
+-                            if (thisSearchId != searchId) return;
+-
+-                            if (!res.messages.isEmpty()) {
++                            ArrayList<TLRPC.Message> fetchedMessages = new ArrayList<>();
++                            for (TLRPC.Message message : res.messages) {
++                                if (message != null && !(message instanceof TLRPC.TL_messageEmpty)) {
++                                    fetchedMessages.add(message);
++                                }
++                            }
++                            if (!fetchedMessages.isEmpty()) {
+                                 messageObjects.clear();
+-                                Collections.sort(messages, Comparator.comparingInt(msg -> msg.id));
+-                                final TLRPC.Message lastMessage = res.messages.get(res.messages.size() - 1);
++                                Collections.sort(fetchedMessages, Comparator.comparingInt(msg -> msg.id));
++                                final TLRPC.Message lastMessage = fetchedMessages.get(fetchedMessages.size() - 1);
+                                 final long grouped_id = lastMessage.grouped_id;
+                                 if (grouped_id != 0) {
+-                                    for (TLRPC.Message message : res.messages) {
++                                    for (TLRPC.Message message : fetchedMessages) {
+                                         if (message.grouped_id == grouped_id) {
+                                             messageObjects.add(new MessageObject(currentAccount, message, false, true));
+                                         }
+@@ -380,13 +431,9 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
+                                 } else {
+                                     messageObjects.add(new MessageObject(currentAccount, lastMessage, false, true));
+                                 }
+-
+-                                if (!messageObjects.isEmpty()) {
+-                                    done(false);
+-                                }
+                             }
++                            done(false);
+                         } else {
+-                            if (thisSearchId != searchId) return;
+                             done(true);
+                         }
+                     }));
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/Components/Reactions/ReactionsLayoutInBubble.java b/TMessagesProj/src/main/java/org/telegram/ui/Components/Reactions/ReactionsLayoutInBubble.java
+index 2ea4b37540..5b82679ffe 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/Components/Reactions/ReactionsLayoutInBubble.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/Components/Reactions/ReactionsLayoutInBubble.java
+@@ -223,7 +223,7 @@ public class ReactionsLayoutInBubble {
+                             }
+                         }
+                     }
+-                    if (!hasPaidReaction) {
++                    if (!hasPaidReaction && !tele.TeleConfig.HIDE_STAR_REACTION_PROMPT.getValue()) {
+                         includeEmptyStarButton = true;
+                     }
+                 }
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+index e2a84e7751..b25d9d8161 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/PhotoViewer.java
+@@ -2187,6 +2187,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+     private final static int gallery_menu_create_sticker = 25;
+     private final static int gallery_menu_live_captions = 126;
+     private final static int gallery_menu_edit_caption = 127;
++    private final static int gallery_menu_copy_photo = 128;
+ 
+     // Live captions of the video being watched (VideoPlayerCaptions): their item in the player's menu, as in calls
+     private org.telegram.ui.Components.VideoPlayerCaptions playerCaptions;
+@@ -5650,6 +5651,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+                     }
+                 } else if (id == gallery_menu_share || id == gallery_menu_share2) {
+                     onSharePressed();
++                } else if (id == gallery_menu_copy_photo) {
++                    tele_copyCurrentPhoto();
+                 } else if (id == gallery_menu_openin) {
+                     try {
+                         if (isEmbedVideo) {
+@@ -6111,6 +6114,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         menuItem.addSubItem(gallery_menu_edit_caption, R.drawable.msg_edit, getString(R.string.PhotoViewerEditCaption)).setColors(0xfffafafa, 0xfffafafa);
+         menuItem.addSubItem(gallery_menu_report, R.drawable.msg_report, getString(R.string.ReportProfilePhoto)).setColors(0xfffafafa, 0xfffafafa);
+         menuItem.addSubItem(gallery_menu_share, R.drawable.msg_shareout, getString(R.string.ShareFile)).setColors(0xfffafafa, 0xfffafafa);
++        menuItem.addSubItem(gallery_menu_copy_photo, R.drawable.msg_copy, tele.helpers.TeleLowercase.lc("Copy photo")).setColors(0xfffafafa, 0xfffafafa);
+         menuItem.addSubItem(gallery_menu_masks2, R.drawable.msg_sticker, getString(R.string.ShowStickers)).setColors(0xfffafafa, 0xfffafafa);
+         //menuItem.addSubItem(gallery_menu_edit_avatar, R.drawable.photo_paint, LocaleController.getString(R.string.EditPhoto)).setColors(0xfffafafa, 0xfffafafa);
+         menuItem.addSubItem(gallery_menu_set_as_main, R.drawable.msg_openprofile, getString(R.string.SetAsMain)).setColors(0xfffafafa, 0xfffafafa);
+@@ -6121,12 +6125,20 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         menuItem.redrawPopup(0xf9222222);
+         menuItem.hideSubItem(gallery_menu_translate);
+         menuItem.hideSubItem(gallery_menu_hide_translation);
++        menuItem.hideSubItem(gallery_menu_copy_photo);
+         setMenuItemIcon(false, true);
+         menuItem.setPopupItemsSelectorColor(0x0fffffff);
+ 
+         menuItem.setSubMenuDelegate(new ActionBarMenuItem.ActionBarSubMenuItemDelegate() {
+             @Override
+             public void onShowSubMenu() {
++                tele_updateCopyPhotoMenuItem();
++                if (galleryButton != null && galleryGap != null) {
++                    galleryGap.setVisibility(View.GONE);
++                    if (galleryButton.getVisibility() == View.VISIBLE && menuItem.getVisibleSubItemsCount() > 1) {
++                        galleryGap.setVisibility(View.VISIBLE);
++                    }
++                }
+                 if (videoPlayerControlVisible && isPlaying) {
+                     AndroidUtilities.cancelRunOnUIThread(hideActionBarRunnable);
+                 }
+@@ -14232,6 +14244,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         menuItem.hideSubItem(gallery_menu_reply);
+         menuItem.hideSubItem(gallery_menu_report);
+         menuItem.hideSubItem(gallery_menu_share);
++        menuItem.hideSubItem(gallery_menu_copy_photo);
+         menuItem.hideSubItem(gallery_menu_openin);
+         menuItem.hideSubItem(gallery_menu_savegif);
+         menuItem.hideSubItem(gallery_menu_masks2);
+@@ -14744,10 +14757,102 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
+         }
+     }
+ 
++    private void tele_updateCopyPhotoMenuItem() {
++        if (menuItem == null) {
++            return;
++        }
++        boolean show = false;
++        if (tele.TeleConfig.COPY_PHOTO_TO_CLIPBOARD.getValue()
++                && allowShare
++                && galleryButton != null
++                && galleryButton.getVisibility() == View.VISIBLE
++                && !isCurrentVideo
++                && !isEmbedVideo
++                && currentAnimation == null) {
++            boolean nonPhoto = false;
++            if (currentMessageObject != null) {
++                nonPhoto = (currentMessageObject.isVideo() && !currentMessageObject.isLivePhoto())
++                        || currentMessageObject.isGif()
++                        || currentMessageObject.isNewGif()
++                        || currentMessageObject.isRoundVideo()
++                        || currentMessageObject.isAnimatedSticker()
++                        || currentMessageObject.isVideoSticker()
++                        || currentMessageObject.isSponsored();
++            } else if (currentFileLocationVideo != null || currentFileLocation != null) {
++                ImageLocation loc = currentFileLocationVideo != null ? currentFileLocationVideo : currentFileLocation;
++                String ext = getFileLocationExt(loc);
++                if (ext != null) {
++                    ext = ext.toLowerCase();
++                    nonPhoto = ext.equals("mp4") || ext.equals("webm") || ext.equals("gif");
++                }
++            } else if (pageBlocksAdapter != null) {
++                nonPhoto = pageBlocksAdapter.isVideo(currentIndex) || pageBlocksAdapter.isHardwarePlayer(currentIndex);
++            }
++            if (!nonPhoto && (currentMessageObject != null || currentFileLocationVideo != null || currentFileLocation != null || pageBlocksAdapter != null || (centerImage != null && centerImage.getBitmap() != null))) {
++                show = true;
++            }
++        }
++        if (show) {
++            menuItem.showSubItem(gallery_menu_copy_photo);
++        } else {
++            menuItem.hideSubItem(gallery_menu_copy_photo);
++        }
++    }
++
++    private void tele_copyCurrentPhoto() {
++        if (parentActivity == null || !allowShare || !tele.TeleConfig.COPY_PHOTO_TO_CLIPBOARD.getValue()) {
++            return;
++        }
++        File f = null;
++        if (currentMessageObject != null) {
++            if (!TextUtils.isEmpty(currentMessageObject.messageOwner.attachPath)) {
++                f = new File(currentMessageObject.messageOwner.attachPath);
++                if (!f.isFile()) {
++                    f = null;
++                }
++            }
++            if (f == null) {
++                TLRPC.MessageMedia media = MessageObject.getMedia(currentMessageObject.messageOwner);
++                if (media instanceof TLRPC.TL_messageMediaWebPage && media.webpage != null && media.webpage.document == null) {
++                    TLObject fileLocation = getFileLocation(currentIndex, null);
++                    if (fileLocation != null) {
++                        f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
++                        if (f == null || !f.isFile()) {
++                            f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, false);
++                        }
++                    }
++                    if (f == null || !f.isFile()) {
++                        f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
++                    }
++                } else {
++                    f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
++                }
++            }
++        } else if (currentFileLocationVideo != null || currentFileLocation != null) {
++            ImageLocation loc = currentFileLocationVideo != null ? currentFileLocationVideo : currentFileLocation;
++            String ext = getFileLocationExt(loc);
++            f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(loc), ext, avatarsDialogId != 0 || isEvent);
++            if (f == null || !f.isFile()) {
++                f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(loc), ext, false);
++            }
++        } else if (pageBlocksAdapter != null) {
++            f = pageBlocksAdapter.getFile(currentIndex);
++        }
++        if (f != null && !f.isFile() && !TextUtils.isEmpty(f.getName())) {
++            f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
++        }
++        if (f != null && (!f.isFile() || f.length() <= 0)) {
++            f = null;
++        }
++        Bitmap fallback = centerImage != null ? centerImage.getBitmap() : null;
++        tele.helpers.TeleCopyPhoto.copy(parentActivity, f, fallback, containerView, resourcesProvider);
++    }
++
+     private void tele_updateGalleryGap() {
+         if (menuItem.getVisibility() == View.GONE) {
+             return;
+         }
++        tele_updateCopyPhotoMenuItem();
+         galleryGap.setVisibility(View.GONE);
+         if (galleryButton.getVisibility() == View.VISIBLE && menuItem.getVisibleSubItemsCount() > 1) {
+             galleryGap.setVisibility(View.VISIBLE);
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+index 9cb74ab859..9616a7ac9e 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java
+@@ -565,6 +565,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+     private TLGen_UserFull userInfo;
+ 
+     public ProfileChannelCell.ChannelMessageFetcher profileChannelMessageFetcher;
++    private boolean createdChannelMessageFetcher;
++    private long loadedLinkedChannelFullId;
+     public boolean createdBirthdayFetcher;
+     public ProfileBirthdayEffect.BirthdayEffectFetcher birthdayFetcher;
+ 
+@@ -2325,6 +2327,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             } else if (chatInfo == null) {
+                 chatInfo = getMessagesStorage().loadChatInfo(chatId, false, null, false, false);
+             }
++            updateLinkedChannelFetcher();
+ 
+             updateExceptions();
+         } else {
+@@ -2567,6 +2570,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+         if (pinchToZoomHelper != null) {
+             pinchToZoomHelper.clear();
+         }
++        if (createdChannelMessageFetcher && profileChannelMessageFetcher != null) {
++            profileChannelMessageFetcher.cancel();
++            profileChannelMessageFetcher = null;
++            createdChannelMessageFetcher = false;
++        }
+         if (birthdayFetcher != null && createdBirthdayFetcher) {
+             birthdayFetcher.detach(true);
+             birthdayFetcher = null;
+@@ -4858,10 +4866,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             } else if (position == bizLocationRow) {
+                 openLocation(false);
+             } else if (position == channelRow) {
+-                if (userInfo == null) return;
+-                Bundle args = new Bundle();
+-                args.putLong("chat_id", userInfo.personal_channel_id);
+-                presentFragment(new ChatActivity(args));
++                if (chatId != 0) {
++                    openLinkedChannel();
++                } else {
++                    if (userInfo == null) return;
++                    Bundle args = new Bundle();
++                    args.putLong("chat_id", userInfo.personal_channel_id);
++                    presentFragment(new ChatActivity(args));
++                }
+             } else if (position == birthdayRow) {
+                 if (birthdayEffect != null && birthdayEffect.start()) {
+                     return;
+@@ -7513,6 +7525,64 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+         presentFragment(new ChatActivity(args));
+     }
+ 
++    private TLGen_Chat getLinkedChannel() {
++        if (!tele.TeleConfig.SHOW_LINKED_CHANNEL_IN_GROUP.getValue()
++                || userId != 0
++                || isTopic
++                || currentChat == null
++                || !ChatObject.isMegagroup(currentChat)
++                || chatInfo == null
++                || chatInfo.linked_chat_id == 0) {
++            return null;
++        }
++        TLGen_Chat linkedChannel = getMessagesController().getChat(chatInfo.linked_chat_id);
++        if (linkedChannel == null || !ChatObject.isChannel(linkedChannel) || linkedChannel.megagroup) {
++            return null;
++        }
++        return linkedChannel;
++    }
++
++    private void updateLinkedChannelFetcher() {
++        final TLGen_Chat linkedChannel = getLinkedChannel();
++        if (linkedChannel == null) {
++            if (createdChannelMessageFetcher && profileChannelMessageFetcher != null) {
++                profileChannelMessageFetcher.cancel();
++                profileChannelMessageFetcher = null;
++                createdChannelMessageFetcher = false;
++            }
++            return;
++        }
++        if (linkedChannel.participants_count <= 0) {
++            TLGen_ChatFull linkedFull = getMessagesController().getChatFull(linkedChannel.id);
++            if (linkedFull != null && linkedFull.participants_count > 0) {
++                linkedChannel.participants_count = linkedFull.participants_count;
++            } else if (loadedLinkedChannelFullId != linkedChannel.id && (ChatObject.isPublic(linkedChannel) || !ChatObject.isNotInChat(linkedChannel))) {
++                loadedLinkedChannelFullId = linkedChannel.id;
++                getMessagesController().loadFullChat(linkedChannel.id, classGuid, false);
++            }
++        }
++        if (profileChannelMessageFetcher == null) {
++            profileChannelMessageFetcher = new ProfileChannelCell.ChannelMessageFetcher(currentAccount);
++            createdChannelMessageFetcher = true;
++        }
++        if (profileChannelMessageFetcher.channel_id != linkedChannel.id || (!profileChannelMessageFetcher.loading && !profileChannelMessageFetcher.loaded)) {
++            profileChannelMessageFetcher.fetch(linkedChannel.id, 0);
++            profileChannelMessageFetcher.subscribe(() -> updateListAnimated(false));
++        }
++    }
++
++    private void openLinkedChannel() {
++        if (chatInfo == null || chatInfo.linked_chat_id == 0) {
++            return;
++        }
++        Bundle args = new Bundle();
++        args.putLong("chat_id", chatInfo.linked_chat_id);
++        if (!getMessagesController().checkCanOpenChat(args, ProfileActivity.this)) {
++            return;
++        }
++        presentFragment(new ChatActivity(args));
++    }
++
+     public boolean onMemberClick(TLRPC.ChatParticipant participant, boolean isLong, View view) {
+         return onMemberClick(participant, isLong, false, view);
+     }
+@@ -9821,6 +9891,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             if (currentChat != null && chatFull.id == currentChat.linked_community_id) {
+                 updateListAnimated(true);
+             }
++            if (chatInfo != null && chatInfo.linked_chat_id != 0 && chatFull.id == chatInfo.linked_chat_id) {
++                TLGen_Chat linkedChannel = getLinkedChannel();
++                if (linkedChannel != null) {
++                    if (linkedChannel.participants_count <= 0 && chatFull.participants_count > 0) {
++                        linkedChannel.participants_count = chatFull.participants_count;
++                    }
++                    updateListAnimated(false);
++                }
++            }
+             if (chatFull.id == chatId) {
+                 final boolean byChannelUsers = (Boolean) args[2];
+                 if (chatInfo instanceof TLGen_ChatFull_channelFull) {
+@@ -9838,6 +9917,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 if (avatarsViewPager != null && !isTopic) {
+                     avatarsViewPager.setChatInfo(chatInfo);
+                 }
++                updateLinkedChannelFetcher();
+                 updateListAnimated(true);
+                 TLGen_Chat newChat = getMessagesController().getChat(chatId);
+                 if (newChat != null) {
+@@ -11306,6 +11386,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+             avatarImage.setHasStories(needInsetForStories());
+         }
+         fetchUsersFromChannelInfo();
++        updateLinkedChannelFetcher();
+         if (chatId != 0) {
+             boolean gift = !BuildVars.IS_BILLING_UNAVAILABLE && !getMessagesController().premiumPurchaseBlocked() && chatInfo != null && chatInfo.stargifts_available;
+             otherItem.setSubItemShown(gift_premium, gift);
+@@ -11880,15 +11961,23 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                 sharedMediaRow = rowCount++;
+             }
+         } else if (chatId != 0) {
+-            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLGen_ChannelLocation_channelLocation) || ChatObject.isPublic(currentChat)) {
+-                if (emptyRow < 0 && emptyRow2 < 0) {
+-                    if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
+-                        emptyRow2 = rowCount++;
+-                    } else {
+-                        emptyRow = rowCount++;
+-                    }
++            if (emptyRow < 0 && emptyRow2 < 0) {
++                if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
++                    emptyRow2 = rowCount++;
++                } else {
++                    emptyRow = rowCount++;
+                 }
+-
++            }
++            final TLGen_Chat linkedChannel = getLinkedChannel();
++            final boolean hasChatInfoCard = chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLGen_ChannelLocation_channelLocation) || ChatObject.isPublic(currentChat);
++            final boolean hasChatInfoRows = hasChatInfoCard || tele.TeleConfig.SHOW_PEER_ID.getValue() || actionsView == null;
++            if (linkedChannel != null) {
++                channelRow = rowCount++;
++                if (hasChatInfoRows) {
++                    channelDividerRow = rowCount++;
++                }
++            }
++            if (hasChatInfoCard) {
+                 if (actionsView == null) {
+                     infoHeaderRow = rowCount++;
+                 }
+@@ -11904,21 +11993,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                     usernameRow = rowCount++;
+                 }
+             }
+-            if (emptyRow < 0 && emptyRow2 < 0) {
+-                if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
+-                    emptyRow2 = rowCount++;
+-                } else {
+-                    emptyRow = rowCount++;
+-                }
+-            }
+             if (tele.TeleConfig.SHOW_PEER_ID.getValue()) {
+                 tele_idRow = rowCount++;
+                 if (tele.helpers.PeerId.showDcRow()) {
+                     tele_dcRow = rowCount++;
+                 }
+-            if (tele.TeleConfig.USERNAME_ALIASES.getValue() && tele.helpers.Aliases.aliasOf(currentAccount, -chatId) != null) {
+-                tele_aliasRow = rowCount++;
+-            }
++                if (tele.TeleConfig.USERNAME_ALIASES.getValue() && tele.helpers.Aliases.aliasOf(currentAccount, -chatId) != null) {
++                    tele_aliasRow = rowCount++;
++                }
+             }
+             if (actionsView == null) {
+                 if (infoHeaderRow != -1) {
+@@ -15182,12 +15264,26 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
+                     });
+                     hoursCell.set(userInfo != null ? userInfo.business_work_hours : null, hoursExpanded, hoursShownMine, notificationsDividerRow < 0 && !myProfile || bizLocationRow >= 0);
+                     break;
+-                case VIEW_TYPE_CHANNEL:
+-                    ((ProfileChannelCell) holder.itemView).set(
+-                        getMessagesController().getChat(userInfo.personal_channel_id),
+-                        profileChannelMessageFetcher != null ? profileChannelMessageFetcher.messageObjects : null
+-                    );
++                case VIEW_TYPE_CHANNEL: {
++                    final ProfileChannelCell channelCell = (ProfileChannelCell) holder.itemView;
++                    if (chatId != 0) {
++                        final TLGen_Chat linkedChannel = getLinkedChannel();
++                        final ArrayList<MessageObject> messageObjects = profileChannelMessageFetcher != null && linkedChannel != null && profileChannelMessageFetcher.channel_id == linkedChannel.id
++                            ? profileChannelMessageFetcher.messageObjects
++                            : null;
++                        final boolean isLoading = profileChannelMessageFetcher == null
++                            || linkedChannel == null
++                            || profileChannelMessageFetcher.channel_id != linkedChannel.id
++                            || (!profileChannelMessageFetcher.loaded && (messageObjects == null || messageObjects.isEmpty()));
++                        channelCell.set(linkedChannel, messageObjects, isLoading);
++                    } else if (userInfo != null) {
++                        channelCell.set(
++                            getMessagesController().getChat(userInfo.personal_channel_id),
++                            profileChannelMessageFetcher != null ? profileChannelMessageFetcher.messageObjects : null
++                        );
++                    }
+                     break;
++                }
+                 case VIEW_TYPE_BOT_APP:
+                     break;
+                 case VIEW_TYPE_AGENT_PROVIDER: {
+diff --git a/TMessagesProj/src/main/java/tele/TeleConfig.kt b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+index e8c5f2949c..d5ac8ab58d 100644
+--- a/TMessagesProj/src/main/java/tele/TeleConfig.kt
++++ b/TMessagesProj/src/main/java/tele/TeleConfig.kt
+@@ -688,6 +688,14 @@ object TeleConfig {
+     @JvmField
+     val MUSIC_ACCENT = BoolItem("music_accent", false)
+     @JvmField
++    val HIDE_STAR_REACTION_PROMPT = BoolItem("hide_star_reaction_prompt", false)
++    @JvmField
++    val COPY_PHOTO_TO_CLIPBOARD = BoolItem("copy_photo_to_clipboard", false)
++    @JvmField
++    val SHOW_LINKED_CHANNEL_IN_GROUP = BoolItem("show_linked_channel_in_group", false)
++    @JvmField
++    val SHOW_FORWARDS_COUNT = BoolItem("show_forwards_count", false)
++    @JvmField
+     val MATERIAL_SNAPSHOT_VALID = BoolItem("material_snapshot", false)
+     @JvmField
+     val MATERIAL_SNAPSHOT_THEME = StringItem("material_snapshot_theme", "")
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleCopyPhoto.kt b/TMessagesProj/src/main/java/tele/helpers/TeleCopyPhoto.kt
+new file mode 100644
+index 0000000000..8c4b221d0c
+--- /dev/null
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleCopyPhoto.kt
+@@ -0,0 +1,199 @@
++package tele.helpers
++
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.widget.FrameLayout
++import android.widget.Toast
++import androidx.core.content.FileProvider
++import org.telegram.messenger.AndroidUtilities
++import org.telegram.messenger.ApplicationLoader
++import org.telegram.messenger.FileLog
++import org.telegram.messenger.R
++import org.telegram.messenger.Utilities
++import org.telegram.ui.ActionBar.Theme
++import org.telegram.ui.Components.Bulletin
++import java.io.File
++import java.io.FileInputStream
++import java.io.FileOutputStream
++
++/** Copies a photo from PhotoViewer into the Android clipboard via FileProvider. */
++object TeleCopyPhoto {
++
++    private const val DIR_NAME = "tele_clipboard"
++    private const val MAX_CACHED_FILES = 5
++    private const val BULLETIN_BG_COLOR = 0xf9222222.toInt()
++    private const val BULLETIN_TEXT_COLOR = 0xffffffff.toInt()
++
++    @JvmStatic
++    fun copy(
++        context: Context,
++        sourceFile: File?,
++        fallbackBitmap: Bitmap?,
++        bulletinContainer: FrameLayout?,
++        resourcesProvider: Theme.ResourcesProvider?
++    ) {
++        val appContext = context.applicationContext ?: ApplicationLoader.applicationContext
++        val hasValidSourceFile = sourceFile != null && sourceFile.isFile && sourceFile.length() > 0L
++        val bitmapCopy = fallbackBitmap
++            ?.takeIf { !it.isRecycled && !hasValidSourceFile }
++            ?.let { runCatching { it.copy(it.config ?: Bitmap.Config.ARGB_8888, false) }.getOrNull() }
++
++        Utilities.globalQueue.postRunnable {
++            var copiedFile: File? = null
++            try {
++                // <files-path name="cache" path="/cache/"/> in provider_paths.xml
++                val dir = File(File(appContext.filesDir, "cache"), DIR_NAME)
++                if (!dir.exists()) dir.mkdirs()
++
++                if (hasValidSourceFile && sourceFile != null) {
++                    copiedFile = copySourceImage(sourceFile, dir)
++                }
++                if (copiedFile == null && bitmapCopy != null && !bitmapCopy.isRecycled) {
++                    val out = File(dir, "photo_${System.currentTimeMillis()}.png")
++                    FileOutputStream(out).use { output ->
++                        bitmapCopy.compress(Bitmap.CompressFormat.PNG, 100, output)
++                    }
++                    if (out.isFile && out.length() > 0L) {
++                        copiedFile = out
++                    }
++                }
++                if (copiedFile != null) {
++                    pruneOldFiles(dir, copiedFile)
++                }
++            } catch (e: Throwable) {
++                FileLog.e(e)
++            } finally {
++                if (bitmapCopy != null && !bitmapCopy.isRecycled) {
++                    bitmapCopy.recycle()
++                }
++            }
++
++            val finalFile = copiedFile
++            AndroidUtilities.runOnUIThread {
++                if (finalFile == null) {
++                    showBulletin(
++                        appContext,
++                        bulletinContainer,
++                        resourcesProvider,
++                        TeleLowercase.lc("Could not copy photo"),
++                        isError = true
++                    )
++                    return@runOnUIThread
++                }
++                try {
++                    val uri = FileProvider.getUriForFile(
++                        appContext,
++                        ApplicationLoader.getApplicationId() + ".provider",
++                        finalFile
++                    )
++                    val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
++                    clipboard.setPrimaryClip(ClipData.newUri(appContext.contentResolver, "photo", uri))
++                    showBulletin(
++                        appContext,
++                        bulletinContainer,
++                        resourcesProvider,
++                        TeleLowercase.lc("Photo copied to clipboard"),
++                        isError = false
++                    )
++                } catch (e: Throwable) {
++                    FileLog.e(e)
++                    showBulletin(
++                        appContext,
++                        bulletinContainer,
++                        resourcesProvider,
++                        TeleLowercase.lc("Could not copy photo"),
++                        isError = true
++                    )
++                }
++            }
++        }
++    }
++
++    private fun copySourceImage(sourceFile: File, dir: File): File? {
++        val rawExt = sourceFile.extension.lowercase()
++        val directExt = when (rawExt) {
++            "jpg", "jpeg" -> "jpg"
++            "png" -> "png"
++            "webp" -> "webp"
++            else -> {
++                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++                BitmapFactory.decodeFile(sourceFile.absolutePath, opts)
++                when (opts.outMimeType?.lowercase()) {
++                    "image/jpeg" -> "jpg"
++                    "image/png" -> "png"
++                    "image/webp" -> "webp"
++                    else -> null
++                }
++            }
++        }
++
++        if (directExt != null) {
++            val out = File(dir, "photo_${System.currentTimeMillis()}.$directExt")
++            FileInputStream(sourceFile).use { input ->
++                FileOutputStream(out).use { output ->
++                    input.copyTo(output)
++                }
++            }
++            if (out.isFile && out.length() > 0L) {
++                return out
++            }
++            runCatching { out.delete() }
++            return null
++        }
++
++        // Unsupported raw container (e.g. HEIC/BMP sent as uncompressed file): transcode to PNG
++        val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath) ?: return null
++        return try {
++            val out = File(dir, "photo_${System.currentTimeMillis()}.png")
++            FileOutputStream(out).use { output ->
++                decoded.compress(Bitmap.CompressFormat.PNG, 100, output)
++            }
++            if (out.isFile && out.length() > 0L) out else null
++        } finally {
++            if (!decoded.isRecycled) {
++                decoded.recycle()
++            }
++        }
++    }
++
++    private fun pruneOldFiles(dir: File, keep: File) {
++        val files = dir.listFiles()?.filter { it.isFile } ?: return
++        if (files.size <= MAX_CACHED_FILES) return
++        files.sortedByDescending { it.lastModified() }
++            .drop(MAX_CACHED_FILES)
++            .forEach { old ->
++                if (old.absolutePath != keep.absolutePath) {
++                    runCatching { old.delete() }
++                }
++            }
++    }
++
++    private fun showBulletin(
++        appContext: Context,
++        bulletinContainer: FrameLayout?,
++        resourcesProvider: Theme.ResourcesProvider?,
++        text: String,
++        isError: Boolean
++    ) {
++        if (bulletinContainer != null && bulletinContainer.isAttachedToWindow) {
++            val layout = Bulletin.LottieLayout(
++                bulletinContainer.context,
++                resourcesProvider,
++                BULLETIN_BG_COLOR,
++                BULLETIN_TEXT_COLOR
++            )
++            if (isError) {
++                layout.setAnimation(R.raw.chats_infotip)
++            } else {
++                layout.setAnimation(R.raw.copy, 36, 36, "NULL ROTATION", "Back", "Front")
++            }
++            layout.textView.text = text
++            Bulletin.make(bulletinContainer, layout, Bulletin.DURATION_SHORT).show()
++        } else {
++            Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show()
++        }
++    }
++}
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+index bb4570e350..3185b2276b 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextRu.kt
+@@ -2083,6 +2083,17 @@ object TeleTextRu {
+         "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Добавляет в «Настройки чатов» генератор акцентов и фона чата для стандартных тем Telegram из системной палитры или картинки.",
+         "Accent from playing music" to "Акцент из обложки трека",
+         "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops." to "Подстраивает цвет акцента активной темы под обложку играющего трека и возвращает ваш цвет после остановки.",
++        "Hide star reaction prompt" to "Скрывать кнопку звезды на постах",
++        "Hides the suggested Star reaction button on channel posts when no one has sent stars yet. You can still send stars from the reaction menu." to "Убирает предложенную кнопку звёздной реакции под постами, если звёзд ещё нет. Отправить звезду по-прежнему можно из меню реакций.",
++        "Copy photo to clipboard" to "Копирование фото в буфер обмена",
++        "Adds a Copy photo item to the media viewer menu so you can paste photos directly into other chats and apps." to "Добавляет пункт «Копировать фото» в меню просмотра изображений, чтобы вставлять фото в чаты и другие приложения.",
++        "Copy photo" to "Копировать фото",
++        "Photo copied to clipboard" to "Фото скопировано в буфер обмена",
++        "Show linked channel in group profile" to "Привязанный канал в профиле чата",
++        "Shows a row linking back to the parent channel inside a linked discussion group's profile." to "Показывает в профиле чата обсуждения строку с переходом в привязанный канал.",
++        "Linked channel" to "Привязанный канал",
++        "Show forward count on posts" to "Количество пересылов на постах",
++        "Displays the number of forwards next to the view counter on channel posts." to "Отображает число пересылов рядом со счётчиком просмотров под постами в каналах.",
+         "Generate theme colors" to "Сгенерировать цвета темы",
+         "Edit theme colors" to "Редактировать цвета темы",
+         "Generated theme" to "Сгенерированная тема",
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+index 4d04358c16..8e417e7e0d 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleTextUk.kt
+@@ -2083,6 +2083,17 @@ object TeleTextUk {
+         "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image." to "Додає в «Налаштування чатів» генератор акцентів і фону чату для стандартних тем Telegram із системної палітри або зображення.",
+         "Accent from playing music" to "Акцент з обкладинки треку",
+         "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops." to "Підлаштовує колір акценту активної теми під обкладинку треку, що грає, і повертає ваш колір після зупинки.",
++        "Hide star reaction prompt" to "Приховувати кнопку зірки на постах",
++        "Hides the suggested Star reaction button on channel posts when no one has sent stars yet. You can still send stars from the reaction menu." to "Прибирає запропоновану кнопку зіркової реакції під постами, якщо зірок ще немає. Надіслати зірку все ще можна з меню реакцій.",
++        "Copy photo to clipboard" to "Копіювання фото в буфер обміну",
++        "Adds a Copy photo item to the media viewer menu so you can paste photos directly into other chats and apps." to "Додає пункт «Копіювати фото» в меню перегляду зображень, щоб вставляти фото в чати та інші застосунки.",
++        "Copy photo" to "Копіювати фото",
++        "Photo copied to clipboard" to "Фото скопійовано в буфер обміну",
++        "Show linked channel in group profile" to "Прив'язаний канал у профілі чату",
++        "Shows a row linking back to the parent channel inside a linked discussion group's profile." to "Показує у профілі чату обговорення рядок із переходом до прив'язаного каналу.",
++        "Linked channel" to "Прив'язаний канал",
++        "Show forward count on posts" to "Кількість пересилань на постах",
++        "Displays the number of forwards next to the view counter on channel posts." to "Відображає кількість пересилань поруч із лічильником переглядів під постами в каналах.",
+         "Generate theme colors" to "Згенерувати кольори теми",
+         "Edit theme colors" to "Редагувати кольори теми",
+         "Generated theme" to "Згенерована тема",
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 10e7211c32..2f9346f3c0 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -2517,6 +2517,10 @@ class TeleSettingsActivity @JvmOverloads constructor(
+             "Fonts" to "Choose custom fonts per UI role or import .ttf, .otf, and .ttc files.",
+             "Generate stock theme colors" to "Adds a color generator in Chat Settings to build accents and chat backgrounds for standard Telegram themes from the system palette or an image.",
+             "Accent from playing music" to "Tints the active theme's accent color from the cover of the playing song, and restores your color when playback stops.",
++            "Hide star reaction prompt" to "Hides the suggested Star reaction button on channel posts when no one has sent stars yet. You can still send stars from the reaction menu.",
++            "Copy photo to clipboard" to "Adds a Copy photo item to the media viewer menu so you can paste photos directly into other chats and apps.",
++            "Show linked channel in group profile" to "Shows a row linking back to the parent channel inside a linked discussion group's profile.",
++            "Show forward count on posts" to "Displays the number of forwards next to the view counter on channel posts.",
+         )
+ 
+         private fun toggle(title: String, item: Item<*>) = Row(TYPE_TOGGLE, title = title, subtitle = DESCRIPTIONS[title], item = item)
+@@ -2834,6 +2838,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 toggle("Badges next to names in messages", TeleConfig.BUBBLE_BADGES),
+                 toggle("Hide birthdays", TeleConfig.HIDE_BIRTHDAYS),
+                 toggle("Show online members in big groups", TeleConfig.ONLINE_IN_BIG_GROUPS),
++                toggle("Show linked channel in group profile", TeleConfig.SHOW_LINKED_CHANNEL_IN_GROUP),
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Unread counters"),
+                 toggle("Hide unread counters", TeleConfig.HIDE_COUNTERS),
+@@ -2852,6 +2857,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Reactions"),
+                 Row(TYPE_LINK, title = "Reactions in the menu", mode = TeleReactionsActivity.MODE_REACTIONS, value = TeleReactionsActivity.summary(), item = TeleConfig.REACTIONS_STRIP_COUNT),
++                toggle("Hide star reaction prompt", TeleConfig.HIDE_STAR_REACTION_PROMPT),
+                 Row(TYPE_SHADOW, DESCRIPTIONS["Reactions in the menu"]),
+                 Row(TYPE_HEADER, "Chat features"),
+                 toggle("Offer quick replies in groups", TeleConfig.QUICK_REPLIES_IN_GROUPS),
+@@ -2907,6 +2913,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Bubbles"),
+                 toggle("Hide bubble tails", TeleConfig.HIDE_BUBBLE_TAILS),
++                toggle("Show forward count on posts", TeleConfig.SHOW_FORWARDS_COUNT),
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Message times"),
+                 toggle("Show seconds in message times", TeleConfig.SHOW_SECONDS),
+@@ -3122,6 +3129,7 @@ class TeleSettingsActivity @JvmOverloads constructor(
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Media viewer"),
+                 toggle("Show when media was uploaded", TeleConfig.MEDIA_UPLOAD_DATE),
++                toggle("Copy photo to clipboard", TeleConfig.COPY_PHOTO_TO_CLIPBOARD),
+                 Row(TYPE_SHADOW),
+                 Row(TYPE_HEADER, "Gifts and IDs"),
+                 toggle("Show gift id", TeleConfig.SHOW_GIFT_IDS),

@@ -44,12 +44,12 @@ The JSON file is an object with one top-level `entries` array; each array elemen
 | [A002](#a002) | Android packaging, branding and launcher icons | adaptation | active | 8 |
 | [A003](#a003) | Native tele settings, navigation and search | adaptation | active | 19 |
 | [A004](#a004) | Local names and aliases with shared native editors | adaptation | active | 3 |
-| [A005](#a005) | Retained deleted messages, edit history and saved drafts | adaptation | active | 7 |
+| [A005](#a005) | Retained deleted messages, edit history and saved drafts | adaptation | active | 9 |
 | [A006](#a006) | Public tele server, Argon2 and crash bridge | adaptation | active | 12 |
 | [A007](#a007) | Android updater, release notes and local tele chat | adaptation | active | 7 |
 | [A008](#a008) | Message shots and render pipeline | adaptation | active | 6 |
 | [A009](#a009) | Notification center, presence and service notices | adaptation | active | 9 |
-| [A010](#a010) | Diagnostics, MTProto tools and memory reports | adaptation | active | 6 |
+| [A010](#a010) | Diagnostics, MTProto tools and memory reports | adaptation | active | 7 |
 | [A011](#a011) | Wallet engine Android integration | adaptation | active | 6 |
 | [A012](#a012) | Android scripting host and native scripting UIs | adaptation | active | 23 |
 | [A013](#a013) | Cross-cutting fork security boundaries | original | active | 3 |
@@ -173,6 +173,7 @@ Stores kept deleted messages, message edits and draft snapshots in tele.db and a
 | [`0130-feat-redesign-deleted-messages.patch`](../patches/android/0130-feat-redesign-deleted-messages.patch) |
 | [`0140-feat-keep-deleted-chats-and-topics.patch`](../patches/android/0140-feat-keep-deleted-chats-and-topics.patch) |
 | [`0338-fix-keep-deleted-messages-on-repeated-deletes.patch`](../patches/android/0338-fix-keep-deleted-messages-on-repeated-deletes.patch) — repeated server delete updates no longer wipe kept messages |
+| [`0431-fix-guard-null-delegate-on-link-long-press-in-chat-m.patch`](../patches/android/0431-fix-guard-null-delegate-on-link-long-press-in-chat-m.patch) — null delegate guard on link long press and cell delegate for edit history |
 
 <a id="a006"></a>
 
@@ -280,6 +281,7 @@ Adds Android diagnostics: memory data in crash reports, OOM heap snapshots, Java
 | [`0237-feat-add-the-mtproto-console.patch`](../patches/android/0237-feat-add-the-mtproto-console.patch) |
 | [`0238-feat-add-diagnostic-reports.patch`](../patches/android/0238-feat-add-diagnostic-reports.patch) |
 | [`0306-fix-limit-freeze-reports-to-foreground-stalls.patch`](../patches/android/0306-fix-limit-freeze-reports-to-foreground-stalls.patch) |
+| [`0432-fix-filter-background-low-memory-exits-and-log-exit-.patch`](../patches/android/0432-fix-filter-background-low-memory-exits-and-log-exit-.patch) — filter background LMK/signal exits and log dead process memory in diagnostics |
 
 <a id="a011"></a>
 
@@ -793,4 +795,16 @@ Adds a `tele -> interface -> Appearance` toggle (default off) that temporarily t
 | patch |
 |---|
 | [`0429-feat-add-toggle-to-tint-theme-accent-from-playing-mu.patch`](../patches/android/0429-feat-add-toggle-to-tint-theme-accent-from-playing-mu.patch) |
+
+<a id="a047"></a>
+
+## A047 — Hide star prompt, copy photo, linked channel row and post forward count
+
+**Type:** `original` · **Status:** `active`
+
+Adds four toggles (default off): hide the suggested Star reaction button on channel posts when no stars have been sent, add a Copy photo action to the media viewer menu, show a linked parent channel row in discussion group profiles, and display the forward count next to views on channel posts.
+
+| patch |
+|---|
+| [`0430-feat-add-hide-star-prompt-copy-photo-linked-channel-.patch`](../patches/android/0430-feat-add-hide-star-prompt-copy-photo-linked-channel-.patch) |
 

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 15:22:01 +0300
+Subject: [PATCH] fix: filter background low-memory exits and log exit memory
+ in diagnostics
+
+---
+ .../src/main/java/tele/helpers/TeleCrash.kt   | 55 ++++++++++++-------
+ 1 file changed, 35 insertions(+), 20 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleCrash.kt b/TMessagesProj/src/main/java/tele/helpers/TeleCrash.kt
+index a474afa80a..8f6a6bd9c2 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleCrash.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleCrash.kt
+@@ -178,10 +178,24 @@ object TeleCrash {
+         if (!TeleConfig.DIAG_NO_DUMP.value) return
+         val reason = lastExit(context) ?: return
+         TeleConfig.set(TeleConfig.DIAG_LAST_EXIT, reason.stamp)
+-        writeDiagnostics(context, reason.note, reason.description)
++        writeDiagnostics(context, reason.note, reason.description, reason.memory)
+     }
+ 
+-    private class Exit(@JvmField val stamp: String, @JvmField val note: String, @JvmField val description: String)
++    private class Exit(
++        @JvmField val stamp: String,
++        @JvmField val note: String,
++        @JvmField val description: String,
++        @JvmField val memory: String?
++    )
++
++    private fun importanceName(importance: Int): String = when {
++        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "foreground"
++        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "foreground_service"
++        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "visible"
++        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "perceptible"
++        importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "service"
++        else -> "cached"
++    }
+ 
+     private fun lastExit(context: Context): Exit? {
+         if (Build.VERSION.SDK_INT < 30) return null
+@@ -189,32 +203,33 @@ object TeleCrash {
+         val infos = runCatching {
+             manager.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+         }.getOrNull() ?: return null
+-        // a normal stop (the user swiped the app away, android reclaimed it) is not worth a report:
+-        // only the endings that leave no dump of their own are, and the newest of them wins
+-        for (info in infos) {
+-            if (info.timestamp <= 0) continue
+-            val note = when (info.reason) {
+-                ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "crash without a dump"
+-                ApplicationExitInfo.REASON_ANR -> "freeze killed by the system"
+-                ApplicationExitInfo.REASON_LOW_MEMORY -> "out of memory"
+-                ApplicationExitInfo.REASON_SIGNALED -> "killed by a signal"
+-                else -> continue
+-            }
+-            val stamp = info.timestamp.toString()
+-            if (stamp == TeleConfig.DIAG_LAST_EXIT.value) return null
+-            val description = runCatching { info.description.orEmpty() }.getOrDefault("")
+-            return Exit(stamp, note, description)
++        val info = infos.firstOrNull { it.timestamp > 0 && it.processName == context.packageName } ?: return null
++        val stamp = info.timestamp.toString()
++        if (stamp == TeleConfig.DIAG_LAST_EXIT.value) return null
++        val background = info.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
++        val note = when (info.reason) {
++            ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> "crash without a dump"
++            ApplicationExitInfo.REASON_ANR -> "freeze killed by the system"
++            ApplicationExitInfo.REASON_LOW_MEMORY -> if (background) return null else "out of memory"
++            ApplicationExitInfo.REASON_SIGNALED -> if (background) return null else "killed by a signal"
++            else -> return null
+         }
+-        return null
++        val description = runCatching { info.description.orEmpty() }.getOrDefault("")
++        val exitMemory = runCatching {
++            val pss = info.pss / 1024L
++            val rss = info.rss / 1024L
++            "memory: exit pss $pss MB, rss $rss MB, importance ${importanceName(info.importance)} (${info.importance})"
++        }.getOrNull()
++        return Exit(stamp, note, description, exitMemory)
+     }
+ 
+-    private fun writeDiagnostics(context: Context, note: String, description: String) {
++    private fun writeDiagnostics(context: Context, note: String, description: String, memoryLine: String? = null) {
+         val report = buildString {
+             appendLine("Platform: Android")
+             appendLine("Version: ${BuildVars.BUILD_VERSION_STRING} (${versionCode(context)})")
+             appendLine("Tele: ${TeleBuild.BUILD}")
+             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}, android ${Build.VERSION.RELEASE} (sdk ${Build.VERSION.SDK_INT})")
+-            appendLine(memory(context))
++            appendLine(memoryLine ?: memory(context))
+             appendLine("Tele-Note: $note")
+             if (note.startsWith("freeze ")) appendLine("watchdog: foreground-uptime-v1")
+             if (description.isNotEmpty()) {

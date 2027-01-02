@@ -1,0 +1,1114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: test <test@example.com>
+Date: Sat, 2 Jan 2027 15:22:02 +0300
+Subject: [PATCH] fix: bound fork font, bitmap and script caches to prevent
+ out-of-memory crashes
+
+---
+ .../telegram/messenger/ApplicationLoader.java |  16 ++
+ TMessagesProj/src/main/java/tele/TeleHooks.kt |   8 +
+ .../java/tele/helpers/GiftStudioExport.kt     |  46 ++++-
+ .../main/java/tele/helpers/MergeMessages.kt   |  16 +-
+ .../java/tele/helpers/PunctualScheduled.kt    |  30 +--
+ .../src/main/java/tele/helpers/TeleFonts.kt   |  32 ++-
+ .../main/java/tele/scripting/ScriptDisplay.kt |  11 +
+ .../main/java/tele/scripting/ScriptRuntime.kt |   4 +-
+ .../src/main/java/tele/scripting/Scripts.kt   |  26 ++-
+ .../main/java/tele/ui/TeleAudioPlayerSheet.kt |  38 +++-
+ .../src/main/java/tele/ui/TeleGiftPreview.kt  |  49 ++++-
+ .../java/tele/ui/TeleGiftStudioActivity.kt    |  30 +--
+ .../java/tele/ui/TeleStockThemeColorsSheet.kt |  20 +-
+ .../tele/ui/settings/TeleFontsActivity.kt     | 188 +++++++++++-------
+ .../tele/ui/settings/TeleGiftGridExport.kt    |  53 +++--
+ .../tele/ui/settings/TeleSettingsActivity.kt  |   6 +
+ 16 files changed, 423 insertions(+), 150 deletions(-)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+index 72a9605703..0a750945bb 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -432,6 +432,22 @@ public class ApplicationLoader extends Application {
+         }
+     }
+ 
++    @Override
++    public void onTrimMemory(int level) {
++        super.onTrimMemory(level);
++        if (!org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
++            TeleHooks.onTrimMemory(level);
++        }
++    }
++
++    @Override
++    public void onLowMemory() {
++        super.onLowMemory();
++        if (!org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
++            TeleHooks.onTrimMemory(TRIM_MEMORY_RUNNING_CRITICAL);
++        }
++    }
++
+     private void initPushServices() {
+         AndroidUtilities.runOnUIThread(() -> {
+             if (getPushProvider().hasServices()) {
+diff --git a/TMessagesProj/src/main/java/tele/TeleHooks.kt b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+index 53a3baba05..85fa2c8974 100644
+--- a/TMessagesProj/src/main/java/tele/TeleHooks.kt
++++ b/TMessagesProj/src/main/java/tele/TeleHooks.kt
+@@ -60,6 +60,14 @@ object TeleHooks {
+         }
+     }
+ 
++    @JvmStatic
++    fun onTrimMemory(level: Int) {
++        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
++            tele.helpers.TeleFonts.clearPreviewCache()
++            tele.scripting.Scripts.clearMessageCache()
++        }
++    }
++
+     @JvmStatic
+     fun updateLayout(stock: org.telegram.ui.IUpdateLayout?, activity: Activity?, container: android.view.ViewGroup?): org.telegram.ui.IUpdateLayout? =
+         stock ?: activity?.let { tele.ui.TeleUpdateLayout(it, container) }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/GiftStudioExport.kt b/TMessagesProj/src/main/java/tele/helpers/GiftStudioExport.kt
+index 41ee7cf4c8..9eb7e5ebb2 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/GiftStudioExport.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/GiftStudioExport.kt
+@@ -88,9 +88,36 @@ object GiftStudioExport {
+     /** The frames of the gift as a video in the movies of the device. */
+     @JvmStatic
+     fun saveVideo(name: String, frames: List<Bitmap>): Uri? {
++        if (frames.isEmpty()) return null
++        val width = frames[0].width
++        val height = frames[0].height
++        return saveVideoInternal(name, width, height, frames.size) { index -> frames[index] }
++    }
++
++    /** Streams frames one at a time through a single bitmap instead of buffering every frame in memory. */
++    @JvmStatic
++    fun saveVideo(name: String, width: Int, height: Int, frameCount: Int, renderFrame: (Int, Bitmap) -> Unit): Uri? {
++        if (frameCount <= 0 || width <= 0 || height <= 0) return null
++        val scratch = try {
++            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
++        } catch (throwable: Throwable) {
++            FileLog.e(throwable)
++            return null
++        }
++        return try {
++            saveVideoInternal(name, width, height, frameCount) { index ->
++                renderFrame(index, scratch)
++                scratch
++            }
++        } finally {
++            if (!scratch.isRecycled) scratch.recycle()
++        }
++    }
++
++    private fun saveVideoInternal(name: String, width: Int, height: Int, frameCount: Int, frameAt: (Int) -> Bitmap): Uri? {
+         val file = File(ApplicationLoader.getFilesDirFixed("cache/tele-gift-studio"), name)
+         file.parentFile?.mkdirs()
+-        if (!encodeVideo(file, frames)) return null
++        if (!encodeVideo(file, width, height, frameCount, frameAt)) return null
+         val values = ContentValues()
+         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+         values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+@@ -111,10 +138,8 @@ object GiftStudioExport {
+     }
+ 
+     /** The frames as a video file; false when the device has no encoder. */
+-    private fun encodeVideo(file: File, frames: List<Bitmap>): Boolean {
+-        if (frames.isEmpty()) return false
+-        val width = frames[0].width
+-        val height = frames[0].height
++    private fun encodeVideo(file: File, width: Int, height: Int, frameCount: Int, frameAt: (Int) -> Bitmap): Boolean {
++        if (frameCount <= 0) return false
+         if (width % 2 != 0 || height % 2 != 0) return false
+         // the encoders of the devices differ in the layout of the pixels
+         val candidates = intArrayOf(
+@@ -123,14 +148,14 @@ object GiftStudioExport {
+             MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Planar
+         )
+         for (candidate in candidates) {
+-            if (encode(file, frames, width, height, candidate)) return true
++            if (encode(file, width, height, frameCount, frameAt, candidate)) return true
+             file.delete()
+         }
+         return false
+     }
+ 
+     /** The frames as a video in the given layout of the pixels of the encoder. */
+-    private fun encode(file: File, frames: List<Bitmap>, width: Int, height: Int, colorFormat: Int): Boolean {
++    private fun encode(file: File, width: Int, height: Int, frameCount: Int, frameAt: (Int) -> Bitmap, colorFormat: Int): Boolean {
+         var codec: MediaCodec? = null
+         var muxer: MediaMuxer? = null
+         var track = -1
+@@ -150,18 +175,19 @@ object GiftStudioExport {
+             var sent = 0
+             var done = false
+             while (!done) {
+-                if (sent < frames.size) {
++                if (sent < frameCount) {
+                     val input = codec.dequeueInputBuffer(10000)
+                     if (input >= 0) {
++                        val frame = frameAt(sent)
+                         val image = codec.getInputImage(input)
+                         if (image != null) {
+-                            fillImage(image, frames[sent], width, height)
++                            fillImage(image, frame, width, height)
+                             codec.queueInputBuffer(input, 0, width * height * 3 / 2, presentation, 0)
+                         } else {
+                             val buffer = codec.getInputBuffer(input)
+                             if (buffer != null) {
+                                 buffer.clear()
+-                                buffer.put(toYuv420(frames[sent], width, height))
++                                buffer.put(toYuv420(frame, width, height))
+                                 codec.queueInputBuffer(input, 0, width * height * 3 / 2, presentation, 0)
+                             }
+                         }
+diff --git a/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
+index 4302d77774..63e1f72652 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/MergeMessages.kt
+@@ -165,7 +165,7 @@ object MergeMessages {
+             chain.parts.add(Part(separator, text, entities))
+             chain.length = length
+             chain.entityCount = entityCount
+-            lastPartAt[MessageKey(account, chain.dialogId, chain.messageId)] = now(account)
++            recordLastPart(account, chain.dialogId, chain.messageId, now(account))
+             TypedEmoji.count(text, params.entities)
+             if (!chain.sending) startEdit(chain)
+             return true
+@@ -200,12 +200,24 @@ object MergeMessages {
+         )
+         created.parts.add(Part(separator, text, entities))
+         chains[key] = created
+-        lastPartAt[MessageKey(account, params.peer, target.id)] = now(account)
++        recordLastPart(account, params.peer, target.id, now(account))
+         TypedEmoji.count(text, params.entities)
+         startEdit(created)
+         return true
+     }
+ 
++    private fun recordLastPart(account: Int, dialogId: Long, messageId: Int, time: Int) {
++        lastPartAt[MessageKey(account, dialogId, messageId)] = time
++        if (lastPartAt.size > 128) {
++            val cutoff = time - windowSeconds() * 2
++            val it = lastPartAt.entries.iterator()
++            while (it.hasNext()) {
++                val entry = it.next()
++                if (entry.key.account == account && entry.value < cutoff) it.remove()
++            }
++        }
++    }
++
+     private fun now(account: Int): Int = ConnectionsManager.getInstance(account).currentTime
+ 
+     private fun lastMessage(account: Int, dialogId: Long): MessageObject? {
+diff --git a/TMessagesProj/src/main/java/tele/helpers/PunctualScheduled.kt b/TMessagesProj/src/main/java/tele/helpers/PunctualScheduled.kt
+index 32d54a2291..964f83709e 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/PunctualScheduled.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/PunctualScheduled.kt
+@@ -71,25 +71,31 @@ object PunctualScheduled {
+                     "SELECT uid, mid, data FROM scheduled_messages_v2 WHERE mid > 0 AND date <= $now ORDER BY date ASC"
+                 )
+                 val byDialog = LinkedHashMap<Long, ArrayList<Int>>()
+-                while (cursor.next()) {
+-                    val uid = cursor.longValue(0)
+-                    if (DialogObject.isEncryptedDialog(uid)) continue
+-                    if (isSuggestion(cursor.byteBufferValue(2))) {
+-                        android.util.Log.d("TelePunctualScheduled", "account=$account dialog=$uid status=suggestion")
+-                        continue
++                try {
++                    while (cursor.next()) {
++                        val uid = cursor.longValue(0)
++                        if (DialogObject.isEncryptedDialog(uid)) continue
++                        if (isSuggestion(cursor.byteBufferValue(2))) {
++                            android.util.Log.d("TelePunctualScheduled", "account=$account dialog=$uid status=suggestion")
++                            continue
++                        }
++                        val list = byDialog.getOrPut(uid) { ArrayList() }
++                        list.add(cursor.intValue(1))
+                     }
+-                    val list = byDialog.getOrPut(uid) { ArrayList() }
+-                    list.add(cursor.intValue(1))
++                } finally {
++                    cursor.dispose()
+                 }
+-                cursor.dispose()
+                 for (entry in byDialog) {
+                     due.add(entry.key to entry.value)
+                 }
+                 val all = database.queryFinalized("SELECT mid FROM scheduled_messages_v2 WHERE mid > 0")
+-                while (all.next()) {
+-                    scheduled.add(all.intValue(0))
++                try {
++                    while (all.next()) {
++                        scheduled.add(all.intValue(0))
++                    }
++                } finally {
++                    all.dispose()
+                 }
+-                all.dispose()
+             }.onFailure { FileLog.e(it) }
+ 
+             // the state of a message that is not scheduled anymore is worthless
+diff --git a/TMessagesProj/src/main/java/tele/helpers/TeleFonts.kt b/TMessagesProj/src/main/java/tele/helpers/TeleFonts.kt
+index f7423bfd72..ab574fe3a8 100644
+--- a/TMessagesProj/src/main/java/tele/helpers/TeleFonts.kt
++++ b/TMessagesProj/src/main/java/tele/helpers/TeleFonts.kt
+@@ -112,6 +112,8 @@ object TeleFonts {
+     private val BRACKET_PATTERN = Regex("\\[[^\\]]*]")
+ 
+     private val cache = ConcurrentHashMap<String, Typeface>()
++    private val previewCache = android.util.LruCache<String, Typeface>(24)
++    private val previewCacheLock = Any()
+     private val missing = ConcurrentHashMap<String, Boolean>()
+     private val systemFamilies = ConcurrentHashMap<String, SystemFamily>()
+     private val systemFontsLock = Any()
+@@ -263,9 +265,10 @@ object TeleFonts {
+         val id = selectedId(role)
+         if (id.isEmpty()) {
+             if (roleWeight <= 0) return null
+-            return styleTypeface(Typeface.DEFAULT, effectiveWeight, italic)
++            val key = "$PRESET_DEFAULT:$effectiveWeight:$italic"
++            return cache.getOrPut(key) { styleTypeface(Typeface.DEFAULT, effectiveWeight, italic) }
+         }
+-        return loadById(id, effectiveWeight, italic)
++        return loadById(id, effectiveWeight, italic, preview = false)
+     }
+ 
+     @JvmStatic
+@@ -330,10 +333,18 @@ object TeleFonts {
+         editText.typeface = tf
+     }
+ 
++    @JvmStatic
++    fun clearPreviewCache() {
++        synchronized(previewCacheLock) {
++            previewCache.evictAll()
++        }
++    }
++
+     @JvmStatic
+     fun onChanged() {
+         revision++
+         cache.clear()
++        clearPreviewCache()
+         missing.clear()
+         AndroidUtilities.tele_clearTypefaceCache()
+         applyThemePaints()
+@@ -431,7 +442,7 @@ object TeleFonts {
+                 else -> Typeface.DEFAULT
+             }
+         }
+-        return loadById(id, weight, italic) ?: Typeface.DEFAULT
++        return loadById(id, weight, italic, preview = true) ?: Typeface.DEFAULT
+     }
+ 
+     fun setRoleFont(role: Role, id: String) {
+@@ -852,9 +863,14 @@ object TeleFonts {
+         return if (needsStyle) styleTypeface(base, weight, italic) else base
+     }
+ 
+-    private fun loadById(id: String, weight: Int, italic: Boolean): Typeface? {
++    private fun loadById(id: String, weight: Int, italic: Boolean, preview: Boolean = false): Typeface? {
+         val key = "$id:$weight:$italic"
+         cache[key]?.let { return it }
++        if (preview) {
++            synchronized(previewCacheLock) {
++                previewCache.get(key)?.let { return it }
++            }
++        }
+         if (missing.containsKey(id)) return null
+ 
+         val tf = when {
+@@ -865,7 +881,13 @@ object TeleFonts {
+             else -> loadCustomFile(id, weight, italic)
+         }
+         if (tf != null) {
+-            cache[key] = tf
++            if (preview) {
++                synchronized(previewCacheLock) {
++                    previewCache.put(key, tf)
++                }
++            } else {
++                cache[key] = tf
++            }
+         }
+         return tf
+     }
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptDisplay.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptDisplay.kt
+index 456c3cc904..c7e247e48a 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptDisplay.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptDisplay.kt
+@@ -52,6 +52,17 @@ object ScriptDisplay {
+         val loaded = synchronized(messages) { messages.keys.firstOrNull { it.currentAccount == account && it.getDialogId() == peerId && it.getId() == messageId } }
+         val next = tokens.incrementAndGet()
+         explicit[key] = Entry(script, next, value, loaded?.let(::source))
++        if (explicit.size > 512) {
++            var oldestKey: String? = null
++            var oldestToken = Long.MAX_VALUE
++            for ((k, v) in explicit) {
++                if (v.token < oldestToken) {
++                    oldestToken = v.token
++                    oldestKey = k
++                }
++            }
++            if (oldestKey != null) explicit.remove(oldestKey)
++        }
+         cache.remove(key)
+         refresh(account, key)
+         return next
+diff --git a/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt b/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
+index 5c8facb6a6..59dc67e4a1 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/ScriptRuntime.kt
+@@ -39,7 +39,7 @@ class ScriptRuntime(
+     @Volatile
+     private var handle = 0L
+     private var thread: Thread? = null
+-    private val queue = LinkedBlockingQueue<Runnable>()
++    private val queue = LinkedBlockingQueue<Runnable>(512)
+     private val scheduler = ScheduledThreadPoolExecutor(1)
+     private val timers = ConcurrentHashMap<Int, ScheduledFuture<*>>()
+     private val listeners = ConcurrentHashMap<String, Int>()
+@@ -96,6 +96,7 @@ class ScriptRuntime(
+         scheduler.shutdownNow()
+         timers.clear()
+         schedules.clear()
++        queue.clear()
+         queue.offer(Runnable { })
+         if (Thread.currentThread() !== thread) runCatching { thread?.join(2000) }
+         thread = null
+@@ -1034,6 +1035,7 @@ class ScriptRuntime(
+         Log.e("TeleScript", "[$account/$id] $error")
+         running = false
+         QuickJs.interrupt(handle)
++        queue.clear()
+         queue.offer(Runnable { })
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/tele/scripting/Scripts.kt b/TMessagesProj/src/main/java/tele/scripting/Scripts.kt
+index faa29ea110..30d8afacf8 100644
+--- a/TMessagesProj/src/main/java/tele/scripting/Scripts.kt
++++ b/TMessagesProj/src/main/java/tele/scripting/Scripts.kt
+@@ -24,7 +24,10 @@ object Scripts {
+     private val loaded = ConcurrentHashMap<String, String>()
+     private val fingerprints = ConcurrentHashMap<String, String>()
+     private val generations = ConcurrentHashMap<String, Long>()
+-    private val messages = ConcurrentHashMap<String, TLRPC.Message>()
++    private val messagesLock = Any()
++    private val messages = object : java.util.LinkedHashMap<String, TLRPC.Message>(64, 0.75f, true) {
++        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TLRPC.Message>?): Boolean = size > 500
++    }
+     private val bus = ConcurrentHashMap<String, java.util.concurrent.CopyOnWriteArrayList<Pair<ScriptRuntime, Int>>>()
+     private var started = false
+ 
+@@ -301,7 +304,12 @@ object Scripts {
+         loaded.keys.removeAll { it.startsWith(prefix) }
+         fingerprints.keys.removeAll { it.startsWith(prefix) }
+         generations.keys.removeAll { it.startsWith(prefix) }
+-        messages.keys.removeAll { it.startsWith(prefix) }
++        synchronized(messagesLock) {
++            val it = messages.keys.iterator()
++            while (it.hasNext()) {
++                if (it.next().startsWith(prefix)) it.remove()
++            }
++        }
+         bus.keys.removeAll { it.startsWith(prefix) }
+         ScriptStore.clearAccount(account)
+         if (userId != 0L) {
+@@ -374,8 +382,16 @@ object Scripts {
+         } ?: return
+         val peerId = MessageObject.getDialogId(message)
+         if (peerId == 0L || message.id == 0) return
+-        messages["$account:$peerId:${message.id}"] = message
+-        if (messages.size > 5000) messages.clear()
++        synchronized(messagesLock) {
++            messages["$account:$peerId:${message.id}"] = message
++        }
++    }
++
++    @JvmStatic
++    fun clearMessageCache() {
++        synchronized(messagesLock) {
++            messages.clear()
++        }
+     }
+ 
+     private fun notifyAll(account: Int, kind: String, update: JSONObject, peers: JSONObject) {
+@@ -388,7 +404,7 @@ object Scripts {
+     @JvmOverloads
+     fun cachedMessage(account: Int, peerId: Long, id: Long, filter: ScriptTl.DecodeFilter = ScriptTl.DecodeFilter(sensitive = true)): JSONObject? {
+         if (!TeleAccounts.ensure(account)) return null
+-        val message = messages["$account:$peerId:$id"] ?: return null
++        val message = synchronized(messagesLock) { messages["$account:$peerId:$id"] } ?: return null
+         return ScriptTl.messageJson(message, 0, filter)
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
+index f86c85d346..17b007e14c 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleAudioPlayerSheet.kt
+@@ -1167,6 +1167,19 @@ class TeleAudioPlayerSheet(
+     }
+ 
+     override fun dismiss() {
++        detachObservers()
++        glassSource.setBitmap(null)
++        ambientView.release()
++        currentAmbientBitmap = null
++        super.dismiss()
++    }
++
++    override fun onStop() {
++        detachObservers()
++        super.onStop()
++    }
++
++    private fun detachObservers() {
+         if (observedAccount >= 0) {
+             val nc = NotificationCenter.getInstance(observedAccount)
+             nc.removeObserver(this, NotificationCenter.messagePlayingDidStart)
+@@ -1178,7 +1191,6 @@ class TeleAudioPlayerSheet(
+             nc.removeObserver(this, NotificationCenter.fileLoaded)
+             observedAccount = -1
+         }
+-        super.dismiss()
+     }
+ 
+     private class MaskedCoverLayout(context: Context) : FrameLayout(context) {
+@@ -1358,8 +1370,12 @@ class TeleAudioPlayerSheet(
+         private val dst = RectF()
+ 
+         fun setBitmap(bmp: Bitmap) {
++            val stale = oldBitmap
+             oldBitmap = newBitmap
+             newBitmap = bmp
++            if (stale != null && stale !== oldBitmap && stale !== newBitmap && !stale.isRecycled) {
++                stale.recycle()
++            }
+             if (oldBitmap == null) {
+                 crossfade = 1f
+                 invalidate()
+@@ -1373,10 +1389,30 @@ class TeleAudioPlayerSheet(
+                     crossfade = it.animatedValue as Float
+                     invalidate()
+                 }
++                addListener(object : AnimatorListenerAdapter() {
++                    override fun onAnimationEnd(animation: Animator) {
++                        val done = oldBitmap
++                        if (done != null && done !== newBitmap && !done.isRecycled) {
++                            done.recycle()
++                        }
++                        oldBitmap = null
++                    }
++                })
+                 start()
+             }
+         }
+ 
++        fun release() {
++            animator?.cancel()
++            animator = null
++            val old = oldBitmap
++            val cur = newBitmap
++            oldBitmap = null
++            newBitmap = null
++            if (old != null && !old.isRecycled) old.recycle()
++            if (cur != null && cur !== old && !cur.isRecycled) cur.recycle()
++        }
++
+         override fun onDraw(canvas: Canvas) {
+             dst.set(0f, 0f, width.toFloat(), height.toFloat())
+             val old = oldBitmap
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleGiftPreview.kt b/TMessagesProj/src/main/java/tele/ui/TeleGiftPreview.kt
+index fd36e27b2a..3f144c02f7 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleGiftPreview.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleGiftPreview.kt
+@@ -178,7 +178,10 @@ class TeleGiftPreview(
+         set(value) {
+             if (field == value) return
+             field = value
+-            if (value) loadGiftPicture() else giftPicture = null
++            if (value) loadGiftPicture() else {
++                giftPicture?.takeUnless { it.isRecycled }?.recycle()
++                giftPicture = null
++            }
+             redraw()
+         }
+ 
+@@ -187,12 +190,16 @@ class TeleGiftPreview(
+     /** The gift of the shop is drawn as its own sticker, as the card of the grid shows it. */
+     private fun loadGiftPicture() {
+         val name = giftName
++        giftPicture?.takeUnless { it.isRecycled }?.recycle()
+         giftPicture = null
+         if (name.isEmpty()) return
+         GiftStudioCatalog.giftPng(name, 256) { bitmap ->
+             if (bitmap != null && giftName == name && regularGift) {
++                giftPicture?.takeUnless { it.isRecycled || it === bitmap }?.recycle()
+                 giftPicture = bitmap
+                 redraw()
++            } else {
++                bitmap?.takeUnless { it.isRecycled }?.recycle()
+             }
+         }
+     }
+@@ -244,6 +251,7 @@ class TeleGiftPreview(
+         model = part
+         modelLottie?.let { it.stop(); it.recycle(false) }
+         modelLottie = null
++        modelBitmap?.takeUnless { it.isRecycled }?.recycle()
+         modelBitmap = null
+         frame = 0
+         syncCardHeight()
+@@ -252,8 +260,11 @@ class TeleGiftPreview(
+             if (staticModel) {
+                 GiftStudioCatalog.modelPng(giftName, part.name, 256) { bitmap ->
+                     if (bitmap != null && model?.name == part.name) {
++                        modelBitmap?.takeUnless { it.isRecycled || it === bitmap }?.recycle()
+                         modelBitmap = bitmap
+                         redraw()
++                    } else {
++                        bitmap?.takeUnless { it.isRecycled }?.recycle()
+                     }
+                 }
+             } else {
+@@ -265,16 +276,20 @@ class TeleGiftPreview(
+     /** The symbol of the gift: its picture is the pattern of the card. */
+     fun setSymbol(part: GiftStudioCatalog.Part?) {
+         symbol = part
++        (symbolDrawable as? BitmapDrawable)?.bitmap?.takeUnless { it.isRecycled }?.recycle()
+         symbolDrawable = null
+-        symbolBitmaps.clear()
++        clearSymbolBitmaps()
+         syncCardHeight()
+         redraw()
+         if (part != null && giftName.isNotEmpty()) {
+             GiftStudioCatalog.symbolPng(giftName, part.name, 128) { bitmap ->
+                 if (bitmap != null && symbol?.name == part.name) {
++                    (symbolDrawable as? BitmapDrawable)?.bitmap?.takeUnless { it.isRecycled || it === bitmap }?.recycle()
+                     symbolDrawable = BitmapDrawable(context.resources, bitmap)
+-                    symbolBitmaps.clear()
++                    clearSymbolBitmaps()
+                     redraw()
++                } else {
++                    bitmap?.takeUnless { it.isRecycled }?.recycle()
+                 }
+             }
+         }
+@@ -282,11 +297,18 @@ class TeleGiftPreview(
+ 
+     fun setBackdrop(part: GiftStudioCatalog.Backdrop?) {
+         backdrop = part
+-        symbolBitmaps.clear()
++        clearSymbolBitmaps()
+         syncCardHeight()
+         redraw()
+     }
+ 
++    private fun clearSymbolBitmaps() {
++        for (bmp in symbolBitmaps.values) {
++            if (!bmp.isRecycled) bmp.recycle()
++        }
++        symbolBitmaps.clear()
++    }
++
+     private fun loadModel(name: String) {
+         val request = giftName
+         GiftStudioCatalog.modelTgs(request, name) { bytes ->
+@@ -310,8 +332,11 @@ class TeleGiftPreview(
+             } else {
+                 GiftStudioCatalog.modelPng(request, name, 256) { bitmap ->
+                     if (bitmap != null && model?.name == name) {
++                        modelBitmap?.takeUnless { it.isRecycled || it === bitmap }?.recycle()
+                         modelBitmap = bitmap
+                         redraw()
++                    } else {
++                        bitmap?.takeUnless { it.isRecycled }?.recycle()
+                     }
+                 }
+             }
+@@ -400,6 +425,13 @@ class TeleGiftPreview(
+         modelLottie?.stop()
+         modelLottie?.recycle(false)
+         modelLottie = null
++        modelBitmap?.takeUnless { it.isRecycled }?.recycle()
++        modelBitmap = null
++        giftPicture?.takeUnless { it.isRecycled }?.recycle()
++        giftPicture = null
++        (symbolDrawable as? BitmapDrawable)?.bitmap?.takeUnless { it.isRecycled }?.recycle()
++        symbolDrawable = null
++        clearSymbolBitmaps()
+     }
+ 
+     // ---- scene of the desktop client ----
+@@ -1084,11 +1116,16 @@ class TeleGiftPreview(
+      */
+     fun bitmap(width: Int, height: Int): Bitmap {
+         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+-        val canvas = Canvas(bitmap)
+-        draw(canvas, width.toFloat(), height.toFloat())
++        drawInto(bitmap)
+         return bitmap
+     }
+ 
++    fun drawInto(bitmap: Bitmap) {
++        bitmap.eraseColor(Color.TRANSPARENT)
++        val canvas = Canvas(bitmap)
++        draw(canvas, bitmap.width.toFloat(), bitmap.height.toFloat())
++    }
++
+     companion object {
+         /** The sizes of the desktop client, in its design units. */
+         private const val SYMBOL = 24f
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleGiftStudioActivity.kt b/TMessagesProj/src/main/java/tele/ui/TeleGiftStudioActivity.kt
+index 610bc82b2d..63f817bcff 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleGiftStudioActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleGiftStudioActivity.kt
+@@ -571,7 +571,6 @@ class TeleGiftStudioActivity @JvmOverloads constructor(
+         try {
+             val name = GiftStudioExport.fileName(titleOverride ?: giftName, number.ifEmpty { null }, GiftStudioExport.Format.PNG)
+             val uri = GiftStudioExport.savePng(bitmap, name)
+-            bitmap.recycle()
+             if (uri == null) {
+                 showError()
+                 return
+@@ -580,30 +579,37 @@ class TeleGiftStudioActivity @JvmOverloads constructor(
+         } catch (throwable: Throwable) {
+             org.telegram.messenger.FileLog.e(throwable)
+             showError()
++        } finally {
++            if (!bitmap.isRecycled) bitmap.recycle()
+         }
+     }
+ 
+     /** The picture as a video: its own frames, drawn one by one. */
+     private fun saveVideo() {
+         val width = 540
+-        val height = layoutHeight(preview.layout, width) and 1.inv() // the encoder needs even sides
++        val height = Math.max(2, layoutHeight(preview.layout, width) and 1.inv())
+         val total = preview.frames()
+         val wasPlaying = preview.playing
+         preview.setPlaying(false)
+-        val frames = ArrayList<Bitmap>()
+         val step = Math.max(1, Math.ceil(total / GiftStudioExport.videoFrames().toDouble()).toInt())
+-        for (index in 0 until total step step) {
+-            preview.setFrame(index)
+-            frames.add(preview.bitmap(width, Math.max(2, height)))
+-        }
+-        preview.setPlaying(wasPlaying)
+-        if (frames.isEmpty()) {
++        val indices = (0 until total step step).toList()
++        if (indices.isEmpty()) {
++            preview.setPlaying(wasPlaying)
+             showError()
+             return
+         }
+-        val name = GiftStudioExport.fileName(titleOverride ?: giftName, number.ifEmpty { null }, GiftStudioExport.Format.MP4)
+-        val uri = GiftStudioExport.saveVideo(name, frames)
+-        for (frame in frames) frame.recycle()
++        val uri = try {
++            val name = GiftStudioExport.fileName(titleOverride ?: giftName, number.ifEmpty { null }, GiftStudioExport.Format.MP4)
++            GiftStudioExport.saveVideo(name, width, height, indices.size) { index, frameBitmap ->
++                preview.setFrame(indices[index])
++                preview.drawInto(frameBitmap)
++            }
++        } catch (throwable: Throwable) {
++            org.telegram.messenger.FileLog.e(throwable)
++            null
++        } finally {
++            preview.setPlaying(wasPlaying)
++        }
+         if (uri == null) {
+             showError()
+         } else {
+diff --git a/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt b/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
+index cd624bb66d..ce3469736f 100644
+--- a/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
++++ b/TMessagesProj/src/main/java/tele/ui/TeleStockThemeColorsSheet.kt
+@@ -70,6 +70,7 @@ class TeleStockThemeColorsSheet(
+         if (slug.isEmpty()) 0 else patterns.indexOfFirst { it.slug == slug }.coerceAtLeast(0)
+     }
+     private val patternBitmaps = HashMap<Int, Bitmap>()
++    private var ownedDefaultPattern: Bitmap? = null
+     private val patternTiles = ArrayList<PatternTile>()
+ 
+     private val previewView: PreviewCard
+@@ -338,6 +339,16 @@ class TeleStockThemeColorsSheet(
+         if (activeSheet?.get() === this) {
+             activeSheet = null
+         }
++        for (tile in patternTiles) {
++            tile.setPattern(null)
++        }
++        patternTiles.clear()
++        patternBitmaps.clear()
++        ownedDefaultPattern?.takeUnless { it.isRecycled }?.recycle()
++        ownedDefaultPattern = null
++        primaryBaseChips.clear()
++        secondaryBaseChips.clear()
++        bgChips.clear()
+         super.dismiss()
+     }
+ 
+@@ -354,7 +365,12 @@ class TeleStockThemeColorsSheet(
+             }.getOrNull()
+             if (defaultBmp != null) {
+                 AndroidUtilities.runOnUIThread {
+-                    if (!isShowing) return@runOnUIThread
++                    if (!isShowing) {
++                        if (!defaultBmp.isRecycled) defaultBmp.recycle()
++                        return@runOnUIThread
++                    }
++                    ownedDefaultPattern?.takeUnless { it.isRecycled || it === defaultBmp }?.recycle()
++                    ownedDefaultPattern = defaultBmp
+                     patternBitmaps[0] = defaultBmp
+                     patternTiles.getOrNull(0)?.setPattern(defaultBmp)
+                     if (selectedPatternIndex == 0) {
+@@ -583,7 +599,7 @@ class TeleStockThemeColorsSheet(
+         private val clipPath = Path()
+         private val corner = AndroidUtilities.dp(10f).toFloat()
+ 
+-        fun setPattern(bmp: Bitmap) {
++        fun setPattern(bmp: Bitmap?) {
+             bitmap = bmp
+             invalidate()
+         }
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleFontsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleFontsActivity.kt
+index a3a03e1652..03c7c76325 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleFontsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleFontsActivity.kt
+@@ -30,6 +30,8 @@ import android.widget.LinearLayout
+ import android.widget.ScrollView
+ import android.widget.TextView
+ import androidx.core.graphics.ColorUtils
++import androidx.recyclerview.widget.LinearLayoutManager
++import androidx.recyclerview.widget.RecyclerView
+ import org.telegram.messenger.AndroidUtilities
+ import org.telegram.messenger.R
+ import org.telegram.messenger.Utilities
+@@ -62,6 +64,11 @@ class TeleFontsActivity : BaseFragment() {
+ 
+     override fun isSupportEdgeToEdge(): Boolean = true
+ 
++    override fun onFragmentDestroy() {
++        super.onFragmentDestroy()
++        TeleFonts.clearPreviewCache()
++    }
++
+     override fun createView(context: Context): View {
+         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back)
+         simpleActionBar.setTitle(lc("Fonts"))
+@@ -221,12 +228,6 @@ class TeleFontsActivity : BaseFragment() {
+         Utilities.globalQueue.postRunnable {
+             val imported = TeleFonts.importedFonts()
+             val system = TeleFonts.systemFonts().ifEmpty { TeleFonts.builtInPresets().drop(1) }
+-            for (entry in imported) {
+-                TeleFonts.previewTypeface(entry.id)
+-            }
+-            for (entry in system) {
+-                TeleFonts.previewTypeface(entry.id)
+-            }
+             AndroidUtilities.runOnUIThread {
+                 if (parentActivity !== activity || activity.isFinishing) {
+                     return@runOnUIThread
+@@ -236,6 +237,12 @@ class TeleFontsActivity : BaseFragment() {
+         }
+     }
+ 
++    private sealed class PickerRow {
++        data class Weight(val role: TeleFonts.Role) : PickerRow()
++        data class Section(val title: String) : PickerRow()
++        data class Option(val id: String, val label: String) : PickerRow()
++    }
++
+     private fun showFontPickerDialog(
+         context: Context,
+         title: String,
+@@ -245,32 +252,112 @@ class TeleFontsActivity : BaseFragment() {
+         role: TeleFonts.Role?,
+         onPick: (String) -> Unit
+     ) {
+-        val scroll = ScrollView(context)
+-        val content = LinearLayout(context)
+-        content.orientation = LinearLayout.VERTICAL
+-        content.setPadding(0, AndroidUtilities.dp(4f), 0, AndroidUtilities.dp(4f))
+-        scroll.addView(
+-            content,
+-            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+-        )
+-        val dialog = AlertDialog.Builder(context, resourceProvider)
+-            .setTitle(title)
+-            .setView(scroll)
+-            .setNegativeButton(lc("Cancel"), null)
+-            .create()
++        val rows = ArrayList<PickerRow>()
+         if (role != null) {
+-            addWeightSelector(content, role)
++            rows.add(PickerRow.Weight(role))
+         }
+-        addFontOption(content, dialog, "", lc("Default"), currentId, onPick)
++        rows.add(PickerRow.Option("", lc("Default")))
+         if (imported.isNotEmpty()) {
+-            addFontSection(content, lc("Imported fonts"))
++            rows.add(PickerRow.Section(lc("Imported fonts")))
+             for (entry in imported) {
+-                addFontOption(content, dialog, entry.id, fontLabel(entry.id, entry.name), currentId, onPick)
++                rows.add(PickerRow.Option(entry.id, fontLabel(entry.id, entry.name)))
+             }
+         }
+-        addFontSection(content, lc("System fonts"))
++        rows.add(PickerRow.Section(lc("System fonts")))
+         for (entry in system) {
+-            addFontOption(content, dialog, entry.id, fontLabel(entry.id, entry.name), currentId, onPick)
++            rows.add(PickerRow.Option(entry.id, fontLabel(entry.id, entry.name)))
++        }
++
++        val list = RecyclerListView(context, resourceProvider)
++        list.layoutManager = LinearLayoutManager(context)
++        list.setPadding(0, AndroidUtilities.dp(4f), 0, AndroidUtilities.dp(4f))
++        list.clipToPadding = false
++        val dialog = AlertDialog.Builder(context, resourceProvider)
++            .setTitle(title)
++            .setView(list)
++            .setNegativeButton(lc("Cancel"), null)
++            .create()
++        dialog.setOnDismissListener { TeleFonts.clearPreviewCache() }
++
++        list.adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
++            override fun getItemCount(): Int = rows.size
++
++            override fun getItemViewType(position: Int): Int = when (rows[position]) {
++                is PickerRow.Weight -> 0
++                is PickerRow.Section -> 1
++                is PickerRow.Option -> 2
++            }
++
++            override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
++                val view: View = when (viewType) {
++                    0 -> LinearLayout(context).apply {
++                        orientation = LinearLayout.VERTICAL
++                        layoutParams = RecyclerView.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT
++                        )
++                        if (role != null) addWeightSelector(this, role)
++                    }
++                    1 -> TextView(context).apply {
++                        setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
++                        typeface = AndroidUtilities.bold()
++                        setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, resourceProvider))
++                        setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(12f), AndroidUtilities.dp(24f), AndroidUtilities.dp(4f))
++                        layoutParams = RecyclerView.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT
++                        )
++                    }
++                    else -> LinearLayout(context).apply {
++                        orientation = LinearLayout.HORIZONTAL
++                        gravity = Gravity.CENTER_VERTICAL
++                        setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(10f), AndroidUtilities.dp(24f), AndroidUtilities.dp(10f))
++                        background = Theme.getSelectorDrawable(false, resourceProvider)
++                        layoutParams = RecyclerView.LayoutParams(
++                            ViewGroup.LayoutParams.MATCH_PARENT,
++                            ViewGroup.LayoutParams.WRAP_CONTENT
++                        )
++                        val name = TextView(context).apply {
++                            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
++                            tag = TeleFonts.TAG_SKIP_REAPPLY
++                        }
++                        addView(name, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f))
++                        val check = TextView(context).apply {
++                            text = "✓"
++                            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
++                            setTextColor(Theme.getColor(Theme.key_dialogTextBlue, resourceProvider))
++                        }
++                        addView(check, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT))
++                    }
++                }
++                return RecyclerListView.Holder(view)
++            }
++
++            override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
++                when (val row = rows[position]) {
++                    is PickerRow.Weight -> Unit
++                    is PickerRow.Section -> (holder.itemView as TextView).text = row.title
++                    is PickerRow.Option -> {
++                        val container = holder.itemView as LinearLayout
++                        val name = container.getChildAt(0) as TextView
++                        val check = container.getChildAt(1) as TextView
++                        val selected = row.id == currentId
++                        name.text = row.label
++                        name.typeface = TeleFonts.previewTypeface(row.id)
++                        name.setTextColor(
++                            Theme.getColor(
++                                if (selected) Theme.key_dialogTextBlue else Theme.key_dialogTextBlack,
++                                resourceProvider
++                            )
++                        )
++                        check.visibility = if (selected) View.VISIBLE else View.GONE
++                        container.setOnClickListener {
++                            dialog.dismiss()
++                            onPick(row.id)
++                        }
++                    }
++                }
++            }
+         }
+         showDialog(dialog)
+     }
+@@ -356,57 +443,6 @@ class TeleFontsActivity : BaseFragment() {
+         else -> 14.5f
+     }
+ 
+-    private fun addFontSection(content: LinearLayout, text: String) {
+-        val label = TextView(content.context)
+-        label.text = text
+-        label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
+-        label.setTypeface(AndroidUtilities.bold())
+-        label.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueHeader, resourceProvider))
+-        label.setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(12f), AndroidUtilities.dp(24f), AndroidUtilities.dp(4f))
+-        content.addView(label, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+-    }
+-
+-    private fun addFontOption(
+-        content: LinearLayout,
+-        dialog: AlertDialog,
+-        id: String,
+-        label: String,
+-        currentId: String?,
+-        onPick: (String) -> Unit
+-    ) {
+-        val context = content.context
+-        val row = LinearLayout(context)
+-        row.orientation = LinearLayout.HORIZONTAL
+-        row.gravity = Gravity.CENTER_VERTICAL
+-        row.setPadding(AndroidUtilities.dp(24f), AndroidUtilities.dp(10f), AndroidUtilities.dp(24f), AndroidUtilities.dp(10f))
+-        row.background = Theme.getSelectorDrawable(false, resourceProvider)
+-        val selected = id == currentId
+-        val name = TextView(context)
+-        name.text = label
+-        name.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
+-        name.setTypeface(TeleFonts.previewTypeface(id))
+-        name.tag = TeleFonts.TAG_SKIP_REAPPLY
+-        name.setTextColor(
+-            Theme.getColor(
+-                if (selected) Theme.key_dialogTextBlue else Theme.key_dialogTextBlack,
+-                resourceProvider
+-            )
+-        )
+-        row.addView(name, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f))
+-        if (selected) {
+-            val check = TextView(context)
+-            check.text = "✓"
+-            check.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17f)
+-            check.setTextColor(Theme.getColor(Theme.key_dialogTextBlue, resourceProvider))
+-            row.addView(check, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT))
+-        }
+-        row.setOnClickListener {
+-            dialog.dismiss()
+-            onPick(id)
+-        }
+-        content.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+-    }
+-
+     private fun showImportedFontMenu(entry: TeleFonts.FontEntry) {
+         val context = context ?: return
+         val labels = arrayOf<CharSequence>(
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleGiftGridExport.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleGiftGridExport.kt
+index 0285e659aa..da92ab30e8 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleGiftGridExport.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleGiftGridExport.kt
+@@ -55,30 +55,46 @@ object TeleGiftGridExport {
+         recycler.layout(0, 0, width, height)
+         // the cards of the rows that came into view load their pictures a moment later
+         AndroidUtilities.runOnUIThread({
+-            val bitmap = Bitmap.createBitmap(
+-                recycler.width.coerceAtLeast(2),
+-                recycler.height.coerceAtLeast(2),
+-                Bitmap.Config.ARGB_8888
+-            )
+-            recycler.draw(Canvas(bitmap))
+-            // the rows end above the measured height, so the empty strip under them is cut away
+-            val last = recycler.getChildAt(recycler.childCount - 1)
+-            val bottom = ((last?.bottom ?: recycler.height) + GAP).coerceIn(2, bitmap.height)
+-            val cropped = if (bottom < bitmap.height) {
+-                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bottom).also { bitmap.recycle() }
+-            } else {
+-                bitmap
++            var cropped: Bitmap? = null
++            try {
++                val rawWidth = recycler.width.coerceAtLeast(2)
++                val rawHeight = recycler.height.coerceAtLeast(2)
++                val last = recycler.getChildAt(recycler.childCount - 1)
++                val contentBottom = ((last?.bottom ?: rawHeight) + GAP).coerceIn(2, rawHeight)
++                val scale = minOf(
++                    1f,
++                    MAX_WIDTH.toFloat() / rawWidth,
++                    MAX_HEIGHT.toFloat() / contentBottom
++                )
++                val outWidth = (rawWidth * scale).toInt().coerceAtLeast(2)
++                val outHeight = (contentBottom * scale).toInt().coerceAtLeast(2)
++                val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
++                val canvas = Canvas(bitmap)
++                if (scale < 1f) canvas.scale(scale, scale)
++                recycler.draw(canvas)
++                cropped = bitmap
++            } catch (e: Throwable) {
++                FileLog.e("tele-gift-grid-export", e)
++            } finally {
++                // the grid goes back to the size of the screen
++                recycler.requestLayout()
++                recycler.invalidate()
++            }
++            if (cropped == null) {
++                show(fragment, LocaleController.getString(R.string.TeleGiftGridExportFailed))
++                return@runOnUIThread
+             }
+-            // the grid goes back to the size of the screen
+-            recycler.requestLayout()
+-            recycler.invalidate()
+             save(fragment, cropped)
+         }, 700)
+     }
+ 
+     /** Saves the picture in the gallery and shows the result. */
+     private fun save(fragment: BaseFragment, bitmap: Bitmap) {
+-        val activity = fragment.parentActivity ?: return
++        val activity = fragment.parentActivity
++        if (activity == null) {
++            bitmap.recycle()
++            return
++        }
+         val name = "gift-grid-${System.currentTimeMillis()}.png"
+         var saved = false
+         try {
+@@ -107,8 +123,9 @@ object TeleGiftGridExport {
+         } catch (e: Exception) {
+             FileLog.e("tele-gift-grid-export", e)
+             saved = false
++        } finally {
++            bitmap.recycle()
+         }
+-        bitmap.recycle()
+         if (saved) {
+             show(fragment, LocaleController.getString(R.string.TeleGiftGridSaved))
+         } else {
+diff --git a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+index 2f9346f3c0..7f046355e1 100644
+--- a/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
++++ b/TMessagesProj/src/main/java/tele/ui/settings/TeleSettingsActivity.kt
+@@ -1994,6 +1994,12 @@ class TeleSettingsActivity @JvmOverloads constructor(
+         tele.helpers.StarsLock.removeListener(lockListener)
+     }
+ 
++    override fun onFragmentDestroy() {
++        soloHeaderViews.clear()
++        rowsById.clear()
++        super.onFragmentDestroy()
++    }
++
+     override fun onThemeColorsChanged() {
+         super.onThemeColorsChanged()
+         val view = fragmentView as? FrameLayout ?: return
