@@ -54,7 +54,7 @@ The JSON file is an object with one top-level `entries` array; each array elemen
 | [A012](#a012) | Android scripting host and native scripting UIs | adaptation | active | 23 |
 | [A013](#a013) | Cross-cutting fork security boundaries | original | active | 3 |
 | [A014](#a014) | Docked media composer | adaptation | active | 22 |
-| [A015](#a015) | Round video recording controls | original | active | 2 |
+| [A015](#a015) | Round video recording controls | original | active | 3 |
 | [A016](#a016) | Wide-screen folder sidebar | adaptation | active | 1 |
 | [A017](#a017) | Photo shape padding | adaptation | active | 1 |
 | [A018](#a018) | Per-media software volumes | adaptation | active | 1 |
@@ -398,6 +398,7 @@ The ruler maps its full range to 60% of the rail width. An independent, default-
 |---|
 | [`0309-feat-improve-round-video-controls.patch`](../patches/android/0309-feat-improve-round-video-controls.patch) |
 | [`0312-feat-retain-round-pinch-zoom.patch`](../patches/android/0312-feat-retain-round-pinch-zoom.patch) — compact ruler and optional retained pinch zoom |
+| [`0434-feat-add-default-round-video-shape-and-auto-dual-cam.patch`](../patches/android/0434-feat-add-default-round-video-shape-and-auto-dual-cam.patch) — default round video shape selector, auto dual camera start and dual-mode zoom guard |
 
 <a id="a016"></a>
 ## A016 — Wide-screen folder sidebar
