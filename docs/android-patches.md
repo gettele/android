@@ -798,11 +798,11 @@ Adds a `tele -> interface -> Appearance` toggle (default off) that temporarily t
 
 <a id="a047"></a>
 
-## A047 — Hide star prompt, copy photo, linked channel row and post forward count
+## A047 — Hide star prompt, copy photo, linked channel card and post forward count
 
 **Type:** `original` · **Status:** `active`
 
-Adds four toggles (default off): hide the suggested Star reaction button on channel posts when no stars have been sent, add a Copy photo action to the media viewer menu, show a linked parent channel row in discussion group profiles, and display the forward count next to views on channel posts.
+Adds four toggles (default off): hide the suggested Star reaction button on channel posts when no stars have been sent, add a Copy photo action to the media viewer menu, show a native linked parent channel card in discussion group profiles, and display the forward count next to views on channel posts.
 
 | patch |
 |---|
